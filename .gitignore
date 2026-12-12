@@ -1,0 +1,7 @@
+/target
+/dist
+/rust-wifi-transfer-*.zip
+*.log
+.DS_Store
+.idea
+.vscode

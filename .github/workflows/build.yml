@@ -1,0 +1,75 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Format check
+        run: cargo fmt --check
+      - name: Unit + loopback integration tests
+        run: cargo test --lib --test transfer
+
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x64
+            target: x86_64-pc-windows-msvc
+            arch: amd64
+          - name: arm64
+            target: aarch64-pc-windows-msvc
+            arch: amd64_arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+      - name: Build release
+        run: cargo build --release --target ${{ matrix.target }} --bins
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/rust-wifi-transfer.exe" dist/
+          Copy-Item "target/${{ matrix.target }}/release/rust-wifi-transfer-cli.exe" dist/
+          Copy-Item README.md dist/
+          Copy-Item docs dist/docs -Recurse
+          Compress-Archive -Path dist/* -DestinationPath "rust-wifi-transfer-${{ matrix.name }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-wifi-transfer-${{ matrix.name }}
+          path: rust-wifi-transfer-${{ matrix.name }}.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*.zip

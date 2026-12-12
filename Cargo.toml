@@ -1,0 +1,67 @@
+[package]
+name = "rust-wifi-transfer"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Rust WiFi Transfer — drag & drop, high-speed PC-to-PC file transfer for Windows (x64 / ARM64)"
+license = "MIT"
+
+[lib]
+name = "rust_wifi_transfer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rust-wifi-transfer"
+path = "src/main.rs"
+
+[[bin]]
+name = "rust-wifi-transfer-cli"
+path = "src/bin/rust-wifi-transfer-cli.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+[dependencies]
+anyhow = "1.0.105"
+bincode = "1"
+dirs = "7.0.0"
+eframe = "0.38"
+egui = "0.38"
+filetime = "0.2.30"
+fs2 = "0.4.3"
+hex = "0.4.3"
+hmac = "0.13.0"
+if-addrs = "0.16.0"
+mdns-sd = "0.22"
+open = "5.4.5"
+parking_lot = "0.12.5"
+rand = "0.8"
+rfd = "0.17.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.0"
+snow = "0.10"
+socket2 = "0.6.7"
+subtle = "2.6.1"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "fs", "macros", "signal"] }
+tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+uuid = { version = "1.26.1", features = ["v4", "serde"] }
+walkdir = "3.1.0"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_Security", "Win32_System_Ioctl", "Win32_UI_WindowsAndMessaging"] }
