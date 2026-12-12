@@ -68,11 +68,11 @@ async fn bench_matrix() {
     .await;
     assert!(res.is_ok(), "pair failed: {res:?}");
 
-    let bytes = 128 * 1024 * 1024;
+    let bytes = 512 * 1024 * 1024;
     println!("plain  par range  MB/s");
     for plain in [false, true] {
-        for parallel in [1u16, 2, 4, 8, 16] {
-            for range_mb in [4u32, 8, 16] {
+        for parallel in [1u16, 2, 8] {
+            for range_mb in [8u32] {
                 let req = BenchRequest {
                     addrs: vec![handle.addr],
                     expected_id: Some(server_id.id.clone()),

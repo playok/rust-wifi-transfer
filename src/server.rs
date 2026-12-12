@@ -1546,6 +1546,14 @@ impl Session {
         }
     }
 
+    /// Pop a queued range without waiting (used to keep grants pipelined).
+    fn try_range(&self) -> Option<Range> {
+        if self.canceled.load(Ordering::Relaxed) || self.is_failed() {
+            return None;
+        }
+        self.pending.lock().pop_front()
+    }
+
     async fn next_range(&self) -> Option<Range> {
         loop {
             if self.canceled.load(Ordering::Relaxed) || self.is_failed() {
@@ -1686,8 +1694,13 @@ impl RangeLease {
 
 impl Drop for RangeLease {
     fn drop(&mut self) {
-        if self.armed && !self.session.is_canceled() && !self.session.is_failed() {
-            let _ = self.session.retry_range(self.range);
+        if self.armed
+            && !self.session.is_canceled()
+            && !self.session.is_failed()
+            && !self.session.retry_range(self.range)
+        {
+            self.session
+                .fail(format!("범위 재시도 한도 초과 (seq {})", self.range.seq));
         }
     }
 }
@@ -1726,44 +1739,66 @@ async fn handle_data(
     run_worker(conn, session).await
 }
 
+/// Aggregate received bytes before one positional write. Larger blocks mean
+/// fewer blocking-pool round trips.
+const RX_FLUSH_BYTES: usize = 1024 * 1024;
+
+/// How many ranges may be granted ahead on one data connection. The sender
+/// still sends them in order, but it never waits a round trip between ranges.
+const GRANT_WINDOW: usize = 4;
+
+async fn send_grant(conn: &Conn, range: Range) -> Result<()> {
+    conn.send_msg(&ControlMsg::Grant {
+        seq: range.seq,
+        file_id: range.file_id,
+        offset: range.offset,
+        len: range.len,
+    })
+    .await
+}
+
 async fn run_worker(conn: Arc<Conn>, session: Arc<Session>) -> Result<()> {
     let mut cache: HashMap<u32, Arc<std::fs::File>> = HashMap::new();
-    loop {
-        let range = match session.next_range().await {
-            Some(r) => r,
-            None => {
-                let _ = conn.send_msg(&ControlMsg::NoMoreWork).await;
-                break;
-            }
-        };
-        let mut lease = RangeLease {
-            session: session.clone(),
-            range,
-            armed: true,
-        };
-        let _plan = match session
-            .plans
-            .get(range.file_id as usize)
-            .and_then(|p| p.as_ref())
-        {
-            Some(p) => p,
-            None => {
-                lease.disarm();
-                session.fail("내부 오류: 파일 계획 없음");
-                break;
-            }
-        };
-        conn.send_msg(&ControlMsg::Grant {
-            seq: range.seq,
-            file_id: range.file_id,
-            offset: range.offset,
-            len: range.len,
-        })
-        .await?;
+    let mut buf: Vec<u8> = Vec::with_capacity(RX_FLUSH_BYTES + crate::proto::DATA_CHUNK);
+    // Pipelined grants: ranges granted but not finished on this connection.
+    let mut window: VecDeque<Range> = VecDeque::new();
+    let mut leases: Vec<RangeLease> = Vec::new();
 
+    loop {
+        // Keep the sender busy: grant up to GRANT_WINDOW ranges ahead.
+        if window.is_empty() {
+            match session.next_range().await {
+                Some(r) => {
+                    send_grant(&conn, r).await?;
+                    window.push_back(r);
+                    leases.push(RangeLease {
+                        session: session.clone(),
+                        range: r,
+                        armed: true,
+                    });
+                }
+                None => {
+                    let _ = conn.send_msg(&ControlMsg::NoMoreWork).await;
+                    break;
+                }
+            }
+        }
+        while window.len() < GRANT_WINDOW {
+            let Some(r) = session.try_range() else {
+                break;
+            };
+            send_grant(&conn, r).await?;
+            window.push_back(r);
+            leases.push(RangeLease {
+                session: session.clone(),
+                range: r,
+                armed: true,
+            });
+        }
+
+        let range = *window.front().expect("at least one outstanding range");
         let mut received = 0u64;
         let mut hasher = Xxh3::new();
-        let mut buf: Vec<u8> = Vec::with_capacity(1024 * 1024 + crate::proto::DATA_CHUNK);
         let mut buf_offset = range.offset;
 
         loop {
@@ -1777,60 +1812,52 @@ async fn run_worker(conn: Arc<Conn>, session: Arc<Session>) -> Result<()> {
                     }
                     continue;
                 }
-                res = tokio::time::timeout(Duration::from_secs(300), conn.recv_frame()) => {
+                res = tokio::time::timeout(Duration::from_secs(300), conn.recv_frame_into(&mut buf)) => {
                     match res {
                         Ok(Ok(f)) => f,
                         Ok(Err(e)) => {
-                            lease.disarm();
-                            if !session.retry_range(range) {
-                                session.fail(format!("데이터 수신 실패: {e:#}"));
-                            }
+                            debug!("데이터 수신 실패: {e:#}");
                             return Ok(());
                         }
                         Err(_) => {
-                            lease.disarm();
-                            if !session.retry_range(range) {
-                                session.fail("데이터 수신 시간 초과");
-                            }
+                            debug!("데이터 수신 시간 초과");
                             return Ok(());
                         }
                     }
                 }
             };
             match frame {
-                Frame::Data { seq, data } => {
+                Frame::Data { seq, len } => {
                     if seq != range.seq {
-                        lease.disarm();
                         session.fail("데이터 순서 오류");
                         return Ok(());
                     }
-                    received += data.len() as u64;
+                    received += len as u64;
                     if received > range.len as u64 {
-                        lease.disarm();
                         session.fail("데이터가 예약된 범위를 초과했습니다");
                         return Ok(());
                     }
-                    hasher.update(&data);
-                    buf.extend_from_slice(&data);
-                    if buf.len() >= 1024 * 1024 {
+                    let start = buf.len() - len;
+                    hasher.update(&buf[start..]);
+                    if buf.len() >= RX_FLUSH_BYTES {
                         let chunk = std::mem::take(&mut buf);
                         let n = chunk.len() as u64;
-                        write_chunk(&session, &mut cache, range.file_id, buf_offset, chunk).await?;
+                        buf = write_chunk(&session, &mut cache, range.file_id, buf_offset, chunk)
+                            .await?;
                         buf_offset += n;
                     }
                 }
                 Frame::Msg(ControlMsg::RangeDone { seq, hash }) => {
                     if seq != range.seq {
-                        lease.disarm();
                         session.fail("범위 완료 순서 오류");
                         return Ok(());
                     }
                     if !buf.is_empty() {
                         let chunk = std::mem::take(&mut buf);
-                        write_chunk(&session, &mut cache, range.file_id, buf_offset, chunk).await?;
+                        buf = write_chunk(&session, &mut cache, range.file_id, buf_offset, chunk)
+                            .await?;
                     }
                     let ok = received == range.len as u64 && hasher.digest() == hash;
-                    lease.disarm();
                     if ok {
                         session.complete_range(range);
                     } else if !session.retry_range(range) {
@@ -1842,24 +1869,27 @@ async fn run_worker(conn: Arc<Conn>, session: Arc<Session>) -> Result<()> {
                     break;
                 }
                 Frame::Msg(ControlMsg::RangeFailed { seq, error }) => {
-                    lease.disarm();
                     if seq == range.seq {
                         session.fail(format!("송신측 읽기 실패: {error}"));
                     }
                     return Ok(());
                 }
                 Frame::Msg(ControlMsg::Cancel { .. }) => {
-                    lease.disarm();
                     session.cancel();
                     return Ok(());
                 }
                 other => {
-                    lease.disarm();
                     session.fail(format!("예상치 못한 데이터 프레임: {other:?}"));
                     return Ok(());
                 }
             }
         }
+
+        window.pop_front();
+        if let Some(lease) = leases.first_mut() {
+            lease.disarm();
+        }
+        leases.remove(0);
         if session.is_canceled() || session.is_failed() {
             break;
         }
@@ -1873,9 +1903,11 @@ async fn write_chunk(
     file_id: u32,
     offset: u64,
     data: Vec<u8>,
-) -> Result<()> {
+) -> Result<Vec<u8>> {
     if data.is_empty() || session.benchmark {
-        return Ok(());
+        let mut data = data;
+        data.clear();
+        return Ok(data);
     }
     if let std::collections::hash_map::Entry::Vacant(e) = cache.entry(file_id) {
         let plan = session
@@ -1899,10 +1931,14 @@ async fn write_chunk(
         e.insert(Arc::new(f));
     }
     let f = cache.get(&file_id).unwrap().clone();
-    tokio::task::spawn_blocking(move || fsutil::write_all_at(&f, &data, offset))
-        .await
-        .context("디스크 쓰기 작업 실패")??;
-    Ok(())
+    let mut data = tokio::task::spawn_blocking(move || {
+        fsutil::write_all_at(&f, &data, offset)?;
+        Ok::<Vec<u8>, anyhow::Error>(data)
+    })
+    .await
+    .context("디스크 쓰기 작업 실패")??;
+    data.clear();
+    Ok(data)
 }
 
 #[cfg(test)]

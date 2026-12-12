@@ -94,7 +94,7 @@ Noise 평문(또는 plain 모드 본문) 첫 바이트로 구분한다.
 | `0x02` | 데이터 | `[0x02][u32 LE seq][payload]` |
 
 - 제어 메시지 최대 **60 KiB** (`MAX_CONTROL_MSG`)
-- 데이터 청크 최대 **60 KiB** (`DATA_CHUNK`)
+- 데이터 청크 최대 **65,506 바이트** (`DATA_CHUNK`: Noise 상한 65,535 − tag 16 − 안전 여유 8 − 헤더 5)
 - `seq`는 범위마다 수신측이 부여한 순번. 같은 범위의 모든 데이터 프레임은 같은 `seq`를 쓴다.
 
 ## 4. 인증과 세션
@@ -191,7 +191,7 @@ proof = HMAC-SHA256(PIN, "rust-wifi-transfer-pair-v1" || handshake_hash)
 |---|---|---|
 | `DataHello` | S→R | `transfer_id`, `token`, `plain` |
 | `DataReady` | R→S | 수락/모드 전환 지점 |
-| `Grant` | R→S | `seq`, `file_id`, `offset`, `len` — 이 범위를 보내라는 요청 |
+| `Grant` | R→S | `seq`, `file_id`, `offset`, `len` — 이 범위를 보내라는 요청. 연결당 최대 4개까지 미리 보낼 수 있다(파이프라이닝) |
 | `RangeDone` | S→R | `seq`, `hash` — 범위 끝, xxHash3-64 |
 | `RangeFailed` | S→R | `seq`, `error` — 읽기 실패 등 |
 | `NoMoreWork` | R→S | 남은 범위 없음, 연결 종료 가능 |
@@ -235,8 +235,11 @@ proof = HMAC-SHA256(PIN, "rust-wifi-transfer-pair-v1" || handshake_hash)
   │◀────────────────────────────── Done{ok,bytes} ────│  .rwtpart → 최종 이름
 ```
 
-- **전송은 수신측 주도**다. 수신측이 범위 큐에서 하나씩 `Grant`하고, 송신측은 그 범위만 보낸다.
+- **전송은 수신측 주도**다. 수신측이 범위 큐에서 `Grant`하고, 송신측은 그 범위만 보낸다.
   연결 하나가 느리거나 끊겨도 다른 연결이 남은 범위를 이어받는다.
+- **Grant 파이프라이닝**: 수신측은 `RangeDone`을 기다리지 않고 연결당 최대 4개(`GRANT_WINDOW`)의
+  `Grant`를 미리 보낸다. 송신측은 순서대로 처리하므로 데이터 프레임 순서는 그대로다.
+  연결이 끊기면 아직 끝나지 않은 범위는 전부 큐로 돌아간다. (왕복 대기 제거 → 단일 연결 +75%)
 - 매니페스트는 `ManifestEnd`까지 스트리밍하며 받는다(최대 2,000,000 엔트리).
 - 수신측은 매니페스트를 검증하고 계획을 만든 뒤에만 `Plan{accepted:true}`를 보낸다.
   이 단계에서 공간 부족/경로 오류/다른 전송 진행 중이면 `accepted:false` + `error`.
@@ -264,7 +267,9 @@ Entry {
 
 - 범위 크기: `range_mb`(1~64 MiB, 기본 8 MiB). 수신측이 clamp한다.
 - 파일은 `offset`부터 `range_bytes`씩 잘라 범위 목록을 만든다. 마지막 범위는 남은 길이.
-- `Grant.len` 상한: **256 MiB** (송신측이 초과/오프셋 오류를 거부).
+- `Grant.len`은 송신측이 요청한 `range_bytes`를 넘을 수 없다(수신측 clamp + 송신측 검증).
+- 송신측은 범위를 **2 MiB 블록으로 스트리밍**하며 읽고(1블록 프리페치) 증분 xxHash3을 계산한다.
+  범위 전체를 메모리에 올리지 않는다.
 - 송신측은 범위 데이터를 `DATA_CHUNK`(60 KiB) 단위 프레임으로 보내고, 마지막에 `RangeDone{hash}`.
 - 해시는 **보낸 바이트 전체에 대한 xxHash3-64**다. 수신측은 받은 바이트로 같은 해시를 계산해
   길이와 해시가 모두 맞을 때만 완료 처리한다.
@@ -321,6 +326,8 @@ Entry {
 | `MAX_CONTROL_MSG` | 60 KiB |
 | `DATA_CHUNK` | 60 KiB |
 | 기본/최대 범위 | 8 MiB / 64 MiB |
+| 연결당 미완료 Grant | 최대 4 (`GRANT_WINDOW`) |
+| 수신 쓰기 집계 | 1 MiB |
 | 동시 연결 | 기본 8, 최대 32 |
 | 한 번에 루트 | 128개 |
 | 매니페스트 엔트리 | 2,000,000 |

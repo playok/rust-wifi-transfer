@@ -264,9 +264,9 @@ pub async fn send(
         );
     }
 
-    let (parallel, range_mb) = {
+    let (parallel, range_mb, parallel_range_bytes) = {
         let c = cfg.read().unwrap_or_else(|e| e.into_inner());
-        (c.parallel_conns, c.range_mb)
+        (c.parallel_conns, c.range_mb, c.range_bytes() as u64)
     };
     send_manifest(&conn, req.transfer_id, &scanned, parallel, range_mb)
         .await
@@ -367,6 +367,7 @@ pub async fn send(
         cancel: cancel.clone(),
         failed: Mutex::new(None),
         plain: accepted_plain,
+        max_range: parallel_range_bytes,
     });
 
     let mut workers = JoinSet::new();
@@ -662,6 +663,8 @@ struct SendCtx {
     cancel: Arc<AtomicBool>,
     failed: Mutex<Option<String>>,
     plain: bool,
+    /// Sender-side work range size; a receiver grant may never exceed it.
+    max_range: u64,
 }
 
 impl SendCtx {
@@ -718,6 +721,7 @@ async fn data_worker_once(ctx: &Arc<SendCtx>) -> Result<()> {
     }
 
     let mut cache: HashMap<u32, Arc<std::fs::File>> = HashMap::new();
+    let mut spare: Vec<u8> = Vec::new();
     loop {
         if ctx.cancel.load(Ordering::Relaxed) {
             return Ok(());
@@ -754,7 +758,10 @@ async fn data_worker_once(ctx: &Arc<SendCtx>) -> Result<()> {
                         continue;
                     }
                 };
-                if len == 0 || len > 256 * 1024 * 1024 || offset.saturating_add(len as u64) > size {
+                if len == 0
+                    || len as u64 > ctx.max_range
+                    || offset.saturating_add(len as u64) > size
+                {
                     let _ = conn
                         .send_msg(&ControlMsg::RangeFailed {
                             seq,
@@ -782,36 +789,82 @@ async fn data_worker_once(ctx: &Arc<SendCtx>) -> Result<()> {
                     e.insert(Arc::new(f));
                 }
                 let file = cache.get(&file_id).unwrap().clone();
-                let read = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-                    let mut buf = vec![0u8; len as usize];
-                    fsutil::read_exact_at(&file, &mut buf, offset)?;
-                    Ok(buf)
-                })
-                .await
-                .context("파일 읽기 작업 실패")?;
-                let data = match read {
-                    Ok(d) => d,
-                    Err(e) => {
+                let end = offset + len as u64;
+                let mut pos = offset;
+                let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+                let mut pending = Some(spawn_read(
+                    file.clone(),
+                    pos,
+                    (end - pos).min(SEND_BLOCK as u64) as usize,
+                    std::mem::take(&mut spare),
+                ));
+
+                while let Some(handle) = pending.take() {
+                    if ctx.cancel.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    let (data, res) = handle.await.context("파일 읽기 작업 실패")?;
+                    if let Err(e) = res {
                         let _ = conn
                             .send_msg(&ControlMsg::RangeFailed {
                                 seq,
                                 error: format!("{e:#}"),
                             })
                             .await;
-                        continue;
+                        spare = data;
+                        break;
                     }
-                };
-                let hash = xxh3::xxh3_64(&data);
-                for chunk in data.chunks(DATA_CHUNK) {
-                    conn.send_data(seq, chunk).await?;
+                    pos += data.len() as u64;
+                    // Start the next block before sending this one so a cold
+                    // cache or slow disk is hidden behind the network write.
+                    if pos < end {
+                        let n = (end - pos).min(SEND_BLOCK as u64) as usize;
+                        pending =
+                            Some(spawn_read(file.clone(), pos, n, std::mem::take(&mut spare)));
+                    }
+                    hasher.update(&data);
+                    for chunk in data.chunks(DATA_CHUNK) {
+                        conn.send_data(seq, chunk).await?;
+                    }
+                    spare = data;
                 }
-                conn.send_msg(&ControlMsg::RangeDone { seq, hash }).await?;
+
+                if pos < end {
+                    // The range failed; the receiver was told why.
+                    continue;
+                }
+                conn.send_msg(&ControlMsg::RangeDone {
+                    seq,
+                    hash: hasher.digest(),
+                })
+                .await?;
             }
             ControlMsg::NoMoreWork => return Ok(()),
             ControlMsg::Cancel { .. } => return Ok(()),
             other => bail!("예상치 못한 데이터 메시지: {other:?}"),
         }
     }
+}
+
+/// Size of one read block. Small enough to keep latency/memory low, large
+/// enough to amortize the blocking-pool hop.
+const SEND_BLOCK: usize = 2 * 1024 * 1024;
+
+fn spawn_read(
+    file: Arc<std::fs::File>,
+    offset: u64,
+    len: usize,
+    mut buf: Vec<u8>,
+) -> tokio::task::JoinHandle<(Vec<u8>, std::io::Result<()>)> {
+    tokio::task::spawn_blocking(move || {
+        if buf.len() < len {
+            buf.resize(len, 0);
+        } else {
+            buf.truncate(len);
+        }
+        let res = fsutil::read_exact_at(&file, &mut buf[..len], offset);
+        (buf, res)
+    })
 }
 
 async fn recv_msg(conn: &Conn, timeout: Duration) -> Result<ControlMsg> {
@@ -1065,12 +1118,23 @@ async fn bench_worker(ctx: Arc<BenchCtx>) -> Result<()> {
         };
         match msg {
             ControlMsg::Grant { seq, len, .. } => {
-                let data = vec![0u8; len as usize];
-                for chunk in data.chunks(DATA_CHUNK) {
-                    conn.send_data(seq, chunk).await?;
+                // Stream zero blocks instead of allocating the whole range.
+                let zeros = vec![0u8; SEND_BLOCK.min(len as usize)];
+                let mut hasher = xxh3::Xxh3::new();
+                let mut remaining = len as u64;
+                while remaining > 0 {
+                    let n = remaining.min(SEND_BLOCK as u64) as usize;
+                    hasher.update(&zeros[..n]);
+                    for chunk in zeros[..n].chunks(DATA_CHUNK) {
+                        conn.send_data(seq, chunk).await?;
+                    }
+                    remaining -= n as u64;
                 }
-                let hash = xxh3::xxh3_64(&data);
-                conn.send_msg(&ControlMsg::RangeDone { seq, hash }).await?;
+                conn.send_msg(&ControlMsg::RangeDone {
+                    seq,
+                    hash: hasher.digest(),
+                })
+                .await?;
             }
             ControlMsg::NoMoreWork => return Ok(()),
             ControlMsg::Cancel { .. } => return Ok(()),

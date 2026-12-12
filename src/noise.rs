@@ -33,11 +33,25 @@ pub struct Conn {
     pub remote_static: [u8; 32],
     pub handshake_hash: [u8; 32],
     tx: Arc<StatelessTransportState>,
-    write: Mutex<WriteHalf<TcpStream>>,
-    read: Mutex<ReadHalf<TcpStream>>,
+    write: Mutex<WriteState>,
+    read: Mutex<ReadState>,
     send_nonce: AtomicU64,
     recv_nonce: AtomicU64,
     plain: AtomicBool,
+}
+
+/// Reused buffers so steady-state sends do not allocate per frame.
+struct WriteState {
+    io: WriteHalf<TcpStream>,
+    plain: Vec<u8>,
+    ct: Vec<u8>,
+}
+
+/// Reused buffers so steady-state receives do not allocate per frame.
+struct ReadState {
+    io: ReadHalf<TcpStream>,
+    ct: Vec<u8>,
+    pt: Vec<u8>,
 }
 
 impl Conn {
@@ -55,115 +69,150 @@ impl Conn {
         self.plain.load(Ordering::SeqCst)
     }
 
-    pub async fn send(&self, payload: &[u8]) -> Result<()> {
-        if payload.len() > MAX_PLAINTEXT - 8 {
-            bail!("메시지가 너무 큽니다: {}", payload.len());
+    /// Send one already framed body (kind byte + payload) over the connection.
+    async fn send_body(&self, body: &[u8]) -> Result<()> {
+        if body.len() > MAX_PLAINTEXT - 8 {
+            bail!("메시지가 너무 큽니다: {}", body.len());
         }
+        let mut guard = self.write.lock().await;
+        let WriteState { io, plain, ct } = &mut *guard;
         if self.plain.load(Ordering::SeqCst) {
-            let mut frame = vec![0u8; payload.len() + 2];
-            frame[..2].copy_from_slice(&(payload.len() as u16).to_be_bytes());
-            frame[2..].copy_from_slice(payload);
-            let mut guard = self.write.lock().await;
-            guard.write_all(&frame).await.context("소켓 쓰기 실패")?;
+            // One buffer, one syscall: [u16 length][body].
+            plain.clear();
+            plain.reserve(2 + body.len());
+            plain.extend_from_slice(&(body.len() as u16).to_be_bytes());
+            plain.extend_from_slice(body);
+            io.write_all(plain).await.context("소켓 쓰기 실패")?;
             return Ok(());
         }
-        let mut frame = vec![0u8; payload.len() + TAG_LEN + 2];
-        let n = payload.len() + TAG_LEN;
-        frame[..2].copy_from_slice(&(n as u16).to_be_bytes());
 
         // Hold the write lock while allocating the nonce: Noise requires that
         // ciphertext leaves the socket in nonce order.
-        let mut guard = self.write.lock().await;
+        let n = body.len() + TAG_LEN;
+        ct.clear();
+        ct.resize(2 + n, 0);
         let nonce = self.send_nonce.fetch_add(1, Ordering::Relaxed);
         self.tx
-            .write_message(nonce, payload, &mut frame[2..])
+            .write_message(nonce, body, &mut ct[2..])
             .map_err(|e| anyhow!("Noise 암호화 실패: {e}"))?;
-        guard.write_all(&frame).await.context("소켓 쓰기 실패")?;
+        ct[..2].copy_from_slice(&(n as u16).to_be_bytes());
+        io.write_all(ct).await.context("소켓 쓰기 실패")?;
         Ok(())
     }
 
-    pub async fn recv(&self) -> Result<Vec<u8>> {
+    pub async fn send_msg(&self, msg: &ControlMsg) -> Result<()> {
+        let mut buf = Vec::with_capacity(256);
+        buf.push(KIND_MSG);
+        bincode::serialize_into(&mut buf, msg).context("메시지 직렬화 실패")?;
+        if buf.len() > MAX_CONTROL_MSG {
+            bail!("제어 메시지가 너무 큽니다: {} bytes", buf.len());
+        }
+        self.send_body(&buf).await
+    }
+
+    pub async fn send_data(&self, seq: u32, data: &[u8]) -> Result<()> {
+        if 1 + 4 + data.len() > MAX_PLAINTEXT - 8 {
+            bail!("데이터 프레임이 너무 큽니다: {}", data.len());
+        }
+        let mut guard = self.write.lock().await;
+        let WriteState { io, plain, ct } = &mut *guard;
+        let seq = seq.to_le_bytes();
+        if self.plain.load(Ordering::SeqCst) {
+            let n = 1 + 4 + data.len();
+            plain.clear();
+            plain.reserve(2 + n);
+            plain.extend_from_slice(&(n as u16).to_be_bytes());
+            plain.push(KIND_DATA);
+            plain.extend_from_slice(&seq);
+            plain.extend_from_slice(data);
+            io.write_all(plain).await.context("소켓 쓰기 실패")?;
+            return Ok(());
+        }
+
+        plain.clear();
+        plain.reserve(1 + 4 + data.len());
+        plain.push(KIND_DATA);
+        plain.extend_from_slice(&seq);
+        plain.extend_from_slice(data);
+
+        let n = plain.len() + TAG_LEN;
+        ct.clear();
+        ct.resize(2 + n, 0);
+        let nonce = self.send_nonce.fetch_add(1, Ordering::Relaxed);
+        self.tx
+            .write_message(nonce, plain, &mut ct[2..])
+            .map_err(|e| anyhow!("Noise 암호화 실패: {e}"))?;
+        ct[..2].copy_from_slice(&(n as u16).to_be_bytes());
+        io.write_all(ct).await.context("소켓 쓰기 실패")?;
+        Ok(())
+    }
+
+    /// Receive one frame. Data payload bytes are appended to `data` (no
+    /// per-frame allocation); control messages are deserialized.
+    pub async fn recv_frame_into(&self, data: &mut Vec<u8>) -> Result<Frame> {
         let mut guard = self.read.lock().await;
+        let ReadState { io, ct, pt } = &mut *guard;
         let mut hdr = [0u8; 2];
-        guard
-            .read_exact(&mut hdr)
+        io.read_exact(&mut hdr)
             .await
             .context("소켓 읽기 실패(헤더)")?;
         let n = u16::from_be_bytes(hdr) as usize;
+
         if self.plain.load(Ordering::SeqCst) {
             if n == 0 || n > MAX_PLAINTEXT {
                 bail!("잘못된 평문 프레임 길이: {n}");
             }
-            let mut payload = vec![0u8; n];
-            guard
-                .read_exact(&mut payload)
-                .await
-                .context("소켓 읽기 실패")?;
-            return Ok(payload);
+            pt.resize(n, 0);
+            io.read_exact(pt).await.context("소켓 읽기 실패")?;
+            return parse_frame(pt, data);
         }
+
         if !(TAG_LEN..=MAX_NOISE_MSG).contains(&n) {
             bail!("잘못된 프레임 길이: {n}");
         }
-        let mut msg = vec![0u8; n];
-        guard.read_exact(&mut msg).await.context("소켓 읽기 실패")?;
-        drop(guard);
+        ct.resize(n, 0);
+        io.read_exact(ct).await.context("소켓 읽기 실패")?;
 
-        let mut out = vec![0u8; n - TAG_LEN];
+        pt.resize(n - TAG_LEN, 0);
         let nonce = self.recv_nonce.fetch_add(1, Ordering::Relaxed);
         let len = self
             .tx
-            .read_message(nonce, &msg, &mut out)
+            .read_message(nonce, ct, pt)
             .map_err(|e| anyhow!("Noise 복호화 실패: {e}"))?;
-        out.truncate(len);
-        Ok(out)
-    }
-
-    pub async fn send_msg(&self, msg: &ControlMsg) -> Result<()> {
-        let body = bincode::serialize(msg).context("메시지 직렬화 실패")?;
-        let mut buf = Vec::with_capacity(body.len() + 1);
-        buf.push(KIND_MSG);
-        buf.extend_from_slice(&body);
-        if buf.len() > MAX_CONTROL_MSG {
-            bail!("제어 메시지가 너무 큽니다: {} bytes", buf.len());
-        }
-        self.send(&buf).await
-    }
-
-    pub async fn send_data(&self, seq: u32, data: &[u8]) -> Result<()> {
-        let mut buf = Vec::with_capacity(data.len() + 5);
-        buf.push(KIND_DATA);
-        buf.extend_from_slice(&seq.to_le_bytes());
-        buf.extend_from_slice(data);
-        self.send(&buf).await
-    }
-
-    pub async fn recv_frame(&self) -> Result<Frame> {
-        let buf = self.recv().await?;
-        let (kind, rest) = buf.split_first().ok_or_else(|| anyhow!("빈 프레임"))?;
-        match *kind {
-            KIND_MSG => {
-                let msg: ControlMsg = bincode::deserialize(rest).context("메시지 역직렬화 실패")?;
-                Ok(Frame::Msg(msg))
-            }
-            KIND_DATA => {
-                if rest.len() < 4 {
-                    bail!("데이터 프레임이 너무 짧습니다");
-                }
-                let seq = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]);
-                Ok(Frame::Data {
-                    seq,
-                    data: rest[4..].to_vec(),
-                })
-            }
-            other => bail!("알 수 없는 프레임 종류: {other}"),
-        }
+        pt.truncate(len);
+        parse_frame(pt, data)
     }
 
     pub async fn recv_msg(&self) -> Result<ControlMsg> {
-        match self.recv_frame().await? {
+        let mut scratch = Vec::new();
+        match self.recv_frame_into(&mut scratch).await? {
             Frame::Msg(m) => Ok(m),
             Frame::Data { .. } => bail!("예상치 못한 데이터 프레임"),
         }
+    }
+}
+
+/// Parse a plaintext frame. Data payload is appended to `data`.
+fn parse_frame(buf: &[u8], data: &mut Vec<u8>) -> Result<Frame> {
+    let (kind, rest) = buf.split_first().ok_or_else(|| anyhow!("빈 프레임"))?;
+    match *kind {
+        KIND_MSG => {
+            let msg: ControlMsg = bincode::deserialize(rest).context("메시지 역직렬화 실패")?;
+            Ok(Frame::Msg(msg))
+        }
+        KIND_DATA => {
+            if rest.len() < 4 {
+                bail!("데이터 프레임이 너무 짧습니다");
+            }
+            let seq = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]);
+            let payload = &rest[4..];
+            data.extend_from_slice(payload);
+            Ok(Frame::Data {
+                seq,
+                len: payload.len(),
+            })
+        }
+        other => bail!("알 수 없는 프레임 종류: {other}"),
     }
 }
 
@@ -233,8 +282,16 @@ async fn handshake(mut stream: TcpStream, identity: &Identity, initiator: bool) 
         remote_static,
         handshake_hash,
         tx: Arc::new(transport),
-        write: Mutex::new(write),
-        read: Mutex::new(read),
+        write: Mutex::new(WriteState {
+            io: write,
+            plain: Vec::new(),
+            ct: Vec::new(),
+        }),
+        read: Mutex::new(ReadState {
+            io: read,
+            ct: Vec::new(),
+            pt: Vec::new(),
+        }),
         send_nonce: AtomicU64::new(0),
         recv_nonce: AtomicU64::new(0),
         plain: AtomicBool::new(false),

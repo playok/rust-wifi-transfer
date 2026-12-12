@@ -3,9 +3,10 @@ use std::path::Path;
 /// Maximum entry count accepted in a single manifest. Keeps receiver memory bounded.
 pub const MAX_MANIFEST_ENTRIES: usize = 2_000_000;
 
-/// Plaintext chunk size for data messages. Noise allows 65535 byte messages;
-/// 16 bytes are the AEAD tag.
-pub const DATA_CHUNK: usize = 60 * 1024;
+/// Plaintext chunk size for data messages: the largest payload that fits a
+/// Noise frame after the 16 byte tag, the 8 byte safety margin in `send`, and
+/// the 5 byte data header (`kind` + `seq`).
+pub const DATA_CHUNK: usize = 65_506;
 
 /// Maximum serialized control message size (must stay below the Noise limit).
 pub const MAX_CONTROL_MSG: usize = 60 * 1024;
@@ -198,7 +199,11 @@ pub enum ControlMsg {
 #[derive(Debug)]
 pub enum Frame {
     Msg(ControlMsg),
-    Data { seq: u32, data: Vec<u8> },
+    /// Payload bytes were appended to the caller's buffer.
+    Data {
+        seq: u32,
+        len: usize,
+    },
 }
 
 /// Human readable label for an entry kind.
