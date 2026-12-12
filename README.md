@@ -150,7 +150,8 @@ rust-wifi-transfer-cli probe 192.168.0.20:45899
 | macOS Apple Silicon | `macos-14` | `aarch64-apple-darwin` | `rust-wifi-transfer-macos-arm64.tar.gz` |
 
 릴리스에는 `SHA256SUMS.txt`도 함께 첨부됩니다. 서명되지 않은 바이너리이므로 macOS는
-Gatekeeper, Windows는 SmartScreen 경고가 뜰 수 있습니다.
+Gatekeeper, Windows는 SmartScreen 경고가 뜰 수 있습니다. macOS 러너는 GitHub의 Apple Silicon
+용량에 따라 일시적으로 빌드가 취소될 수 있으며, 이 경우 다음 실행에서 다시 시도합니다.
 
 ### 로컬 빌드
 
