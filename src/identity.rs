@@ -112,15 +112,39 @@ pub fn verify_proof(pin: &str, handshake_hash: &[u8], proof: &[u8]) -> bool {
     expected.len() == proof.len() && expected.ct_eq(proof).into()
 }
 
-pub fn generate_pin() -> String {
-    // Avoid trivially guessable leading zeros and keep it exactly 6 digits.
-    let n: u32 = rand::random::<u32>() % 900_000 + 100_000;
-    n.to_string()
+/// Rotating PIN period. The receiver shows a new PIN every 30 seconds.
+pub const PIN_WINDOW_SECS: u64 = 30;
+
+/// Derive the 6 digit PIN for a time window from the per-server seed.
+/// Receivers accept the current and previous window so a PIN typed right
+/// before the rotation still works.
+pub fn derive_pin(seed: &[u8; 32], window: u64) -> String {
+    let mut mac = HmacSha256::new_from_slice(seed).expect("HMAC accepts any key");
+    mac.update(b"rust-wifi-transfer-pin-v1");
+    mac.update(&window.to_be_bytes());
+    let tag = mac.finalize().into_bytes();
+    let n = u32::from_be_bytes([tag[0], tag[1], tag[2], tag[3]]) % 1_000_000;
+    format!("{n:06}")
+}
+
+pub fn generate_pin_seed() -> [u8; 32] {
+    rand::random()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotating_pin_changes_every_window() {
+        let seed = [9u8; 32];
+        let a = derive_pin(&seed, 100);
+        assert_eq!(a.len(), 6);
+        assert!(a.chars().all(|c| c.is_ascii_digit()));
+        assert_ne!(a, derive_pin(&seed, 101));
+        assert_ne!(a, derive_pin(&[8u8; 32], 100));
+        assert_eq!(a, derive_pin(&seed, 100));
+    }
 
     #[test]
     fn proof_roundtrip() {

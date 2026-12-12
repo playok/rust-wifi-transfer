@@ -43,19 +43,32 @@ pub struct SendRequest {
     pub plain: bool,
 }
 
-pub async fn send(
+struct Established {
+    conn: Conn,
+    addr: SocketAddr,
+    peer: DeviceInfo,
+    accepted_plain: bool,
+    paired_now: bool,
+}
+
+/// Connect, authenticate (Noise XX), pair if needed, and negotiate the data mode.
+#[allow(clippy::too_many_arguments)]
+async fn establish(
     identity: &Identity,
-    cfg: SharedConfig,
-    req: SendRequest,
-    events: EventBus,
-    cancel: Arc<AtomicBool>,
-) -> Result<(), SendError> {
+    cfg: &SharedConfig,
+    addrs: &[SocketAddr],
+    expected_id: Option<&str>,
+    expected_pk_hex: Option<&str>,
+    pin: Option<&str>,
+    plain: bool,
+    events: &EventBus,
+) -> Result<Established, SendError> {
     let mut last_err = None;
     let mut conn_opt = None;
     let mut chosen_addr = None;
-    let mut addrs = req.addrs.clone();
-    sort_addrs(&mut addrs);
-    for addr in &addrs {
+    let mut sorted = addrs.to_vec();
+    sort_addrs(&mut sorted);
+    for addr in &sorted {
         match noise::connect(*addr, identity, Duration::from_secs(3)).await {
             Ok(c) => {
                 conn_opt = Some(c);
@@ -77,9 +90,9 @@ pub async fn send(
             .into())
         }
     };
-    let chosen_addr = chosen_addr.expect("address chosen with connection");
+    let addr = chosen_addr.expect("address chosen with connection");
     let remote_pk = hex::encode(conn.remote_static);
-    if let Some(expected) = &req.expected_id {
+    if let Some(expected) = expected_id {
         if !expected.is_empty() {
             let actual = util::short_id(&conn.remote_static);
             if *expected != actual {
@@ -89,7 +102,7 @@ pub async fn send(
             }
         }
     }
-    if let Some(expected) = &req.expected_pk_hex {
+    if let Some(expected) = expected_pk_hex {
         if !expected.eq_ignore_ascii_case(&remote_pk) {
             return Err(anyhow!("상대 기기의 공개키가 이전과 다릅니다 (보안 경고)").into());
         }
@@ -106,7 +119,7 @@ pub async fn send(
     };
     conn.send_msg(&ControlMsg::Hello {
         device: my_device,
-        plain: req.plain,
+        plain,
     })
     .await
     .context("Hello 전송 실패")?;
@@ -128,12 +141,12 @@ pub async fn send(
     if !ok {
         return Err(anyhow!(error.unwrap_or_else(|| "상대가 연결을 거부했습니다".into())).into());
     }
-    if let Some(expected) = &req.expected_id {
+    if let Some(expected) = expected_id {
         if !expected.is_empty() && *expected != peer.id {
             return Err(anyhow!("상대 기기 ID가 일치하지 않습니다").into());
         }
     }
-    if req.plain && !accepted_plain {
+    if plain && !accepted_plain {
         events.log(
             "warn",
             "상대 PC가 평문 데이터를 허용하지 않아 암호화 전송으로 전환합니다",
@@ -148,7 +161,7 @@ pub async fn send(
             )
             .into());
         }
-        let pin = match &req.pin {
+        let pin = match pin {
             Some(p) if !p.trim().is_empty() => p.trim().to_string(),
             _ => {
                 return Err(SendError::PinRequired {
@@ -197,6 +210,40 @@ pub async fn send(
     if accepted_plain {
         conn.set_plain(true);
     }
+
+    Ok(Established {
+        conn,
+        addr,
+        peer,
+        accepted_plain,
+        paired_now,
+    })
+}
+
+pub async fn send(
+    identity: &Identity,
+    cfg: SharedConfig,
+    req: SendRequest,
+    events: EventBus,
+    cancel: Arc<AtomicBool>,
+) -> Result<(), SendError> {
+    let Established {
+        conn,
+        addr: chosen_addr,
+        peer,
+        accepted_plain,
+        paired_now,
+    } = establish(
+        identity,
+        &cfg,
+        &req.addrs,
+        req.expected_id.as_deref(),
+        req.expected_pk_hex.as_deref(),
+        req.pin.as_deref(),
+        req.plain,
+        &events,
+    )
+    .await?;
 
     events.log("info", format!("스캔 중: {}개 항목", req.paths.len()));
     let scan_cancel = cancel.clone();
@@ -404,6 +451,62 @@ pub async fn send(
             Err(SendError::Other(e))
         }
     }
+}
+
+pub struct ConnectRequest {
+    pub addrs: Vec<SocketAddr>,
+    pub expected_id: Option<String>,
+    pub expected_pk_hex: Option<String>,
+    pub pin: Option<String>,
+    pub connect_id: u64,
+}
+
+#[derive(Debug)]
+pub struct ConnectOutcome {
+    pub peer: DeviceInfo,
+    pub paired_now: bool,
+}
+
+/// Establish (and pair on first use) a connection without sending files.
+pub async fn connect_peer(
+    identity: &Identity,
+    cfg: SharedConfig,
+    req: ConnectRequest,
+    events: EventBus,
+) -> Result<ConnectOutcome, SendError> {
+    let Established {
+        conn,
+        peer,
+        paired_now,
+        ..
+    } = establish(
+        identity,
+        &cfg,
+        &req.addrs,
+        req.expected_id.as_deref(),
+        req.expected_pk_hex.as_deref(),
+        req.pin.as_deref(),
+        false,
+        &events,
+    )
+    .await?;
+    conn.send_msg(&ControlMsg::Ping)
+        .await
+        .context("연결 확인 전송 실패")
+        .map_err(SendError::Other)?;
+    let reply = recv_msg(&conn, Duration::from_secs(10))
+        .await
+        .context("연결 확인 응답 시간 초과")
+        .map_err(SendError::Other)?;
+    match reply {
+        ControlMsg::Pong => {}
+        other => {
+            return Err(SendError::Other(anyhow!(
+                "예상치 못한 연결 확인 응답: {other:?}"
+            )))
+        }
+    }
+    Ok(ConnectOutcome { peer, paired_now })
 }
 
 async fn send_manifest(

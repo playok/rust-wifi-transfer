@@ -91,6 +91,22 @@ pub enum AppEvent {
         transfer_id: u64,
         message: String,
     },
+    /// A peer-list connect attempt needs the PIN of an unpaired receiver.
+    ConnectPinRequired {
+        connect_id: u64,
+        peer_name: String,
+    },
+    ConnectPinRejected {
+        connect_id: u64,
+        message: String,
+    },
+    /// Peer-list connect finished (pairing included on first use).
+    ConnectFinished {
+        connect_id: u64,
+        peer_id: String,
+        ok: bool,
+        message: String,
+    },
     /// Paths handed over by Explorer's "Send to" menu via the local inbox.
     QueuedPaths(Vec<std::path::PathBuf>),
     BenchStarted {

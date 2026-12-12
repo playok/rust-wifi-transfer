@@ -121,12 +121,26 @@ fn recv(mut args: Vec<String>) -> anyhow::Result<()> {
             }
         }
     }
-    println!(
-        "  PIN : {}",
-        pin.unwrap_or_else(|| "(서버 시작 실패)".into())
-    );
+    let initial_pin = pin.unwrap_or_else(|| "(서버 시작 실패)".into());
+    println!("  PIN : {initial_pin}  (30초마다 자동 갱신)");
     println!("  저장: {}", download_dir.display());
     println!("Ctrl+C로 종료");
+
+    // Print the rotating PIN whenever it changes.
+    {
+        let info = info.clone();
+        let mut last = Some(initial_pin);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let current = info.pin.read().unwrap_or_else(|e| e.into_inner()).clone();
+            if current != last {
+                if let Some(p) = &current {
+                    println!("  PIN : {p}  (갱신)");
+                }
+                last = current;
+            }
+        });
+    }
 
     let rt2 = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -325,6 +339,19 @@ fn spawn_printer(rx: std::sync::mpsc::Receiver<AppEvent>) -> std::thread::JoinHa
                 }
                 AppEvent::PinRejected { message, .. } => {
                     eprintln!("PIN 오류: {message}");
+                }
+                AppEvent::ConnectPinRequired { peer_name, .. } => {
+                    println!("연결 PIN 필요: {peer_name}");
+                }
+                AppEvent::ConnectPinRejected { message, .. } => {
+                    eprintln!("연결 PIN 오류: {message}");
+                }
+                AppEvent::ConnectFinished { ok, message, .. } => {
+                    if ok {
+                        println!("{message}");
+                    } else {
+                        eprintln!("연결 실패: {message}");
+                    }
                 }
                 AppEvent::BenchStarted {
                     plain,

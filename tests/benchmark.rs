@@ -50,7 +50,7 @@ async fn benchmark_and_plain_transfer() {
         expected_id: Some(server_id.id.clone()),
         expected_pk_hex: Some(hex::encode(server_id.public)),
         paths: vec![pair_file],
-        pin: Some(handle.pin.clone()),
+        pin: Some(handle.pin_now()),
         transfer_id: 2001,
         plain: false,
     };

@@ -66,7 +66,7 @@ async fn loopback_transfer_and_skip_identical() {
         expected_id: Some(server_id.id.clone()),
         expected_pk_hex: Some(hex::encode(server_id.public)),
         paths: vec![folder.clone()],
-        pin: Some(handle.pin.clone()),
+        pin: Some(handle.pin_now()),
         transfer_id: 1001,
         plain: false,
     };

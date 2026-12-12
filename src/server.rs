@@ -29,7 +29,7 @@ use crate::util;
 
 pub struct ServerHandle {
     pub addr: SocketAddr,
-    pub pin: String,
+    pin_watch: PinWatch,
     shutdown: tokio::sync::watch::Sender<bool>,
     accept_task: Mutex<Option<JoinHandle<()>>>,
     state: Arc<ServerState>,
@@ -53,6 +53,53 @@ impl ServerHandle {
             h.abort();
         }
     }
+
+    /// 30 second rotating PIN shown on this PC.
+    pub fn pin_now(&self) -> String {
+        self.pin_watch.current().0
+    }
+
+    pub fn pin_secs_left(&self) -> u32 {
+        self.pin_watch.current().1.ceil() as u32
+    }
+
+    pub fn pin_watch(&self) -> PinWatch {
+        self.pin_watch.clone()
+    }
+}
+
+/// Time based PIN source: 6 digits, rotated every 30 seconds.
+#[derive(Clone)]
+pub struct PinWatch {
+    seed: [u8; 32],
+    started: Instant,
+}
+
+impl PinWatch {
+    fn window(&self) -> u64 {
+        self.started.elapsed().as_secs() / crate::identity::PIN_WINDOW_SECS
+    }
+
+    /// Current PIN and seconds until it rotates (fractional for smooth UI).
+    pub fn current(&self) -> (String, f32) {
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        let window_ms = crate::identity::PIN_WINDOW_SECS * 1000;
+        let window = elapsed_ms / window_ms;
+        let left = (window_ms - elapsed_ms % window_ms) as f32 / 1000.0;
+        (crate::identity::derive_pin(&self.seed, window), left)
+    }
+
+    /// Accept the current window and the previous one (typing grace).
+    pub fn verify(&self, handshake_hash: &[u8], proof: &[u8]) -> bool {
+        let now = self.window();
+        [now, now.saturating_sub(1)].iter().any(|w| {
+            crate::identity::verify_proof(
+                &crate::identity::derive_pin(&self.seed, *w),
+                handshake_hash,
+                proof,
+            )
+        })
+    }
 }
 
 impl Drop for ServerHandle {
@@ -65,7 +112,7 @@ struct ServerState {
     identity: Identity,
     cfg: SharedConfig,
     events: EventBus,
-    pin: String,
+    pin_watch: PinWatch,
     sessions: Mutex<HashMap<u64, Arc<Session>>>,
     transfer_lock: tokio::sync::Mutex<()>,
     pair_failures: Mutex<HashMap<String, (u32, Instant)>>,
@@ -82,12 +129,15 @@ pub async fn start(
         .await
         .with_context(|| format!("수신 포트 바인딩 실패: {bind}"))?;
     let addr = listener.local_addr()?;
-    let pin = crate::identity::generate_pin();
+    let pin_watch = PinWatch {
+        seed: crate::identity::generate_pin_seed(),
+        started: Instant::now(),
+    };
     let state = Arc::new(ServerState {
         identity,
         cfg,
         events: events.clone(),
-        pin: pin.clone(),
+        pin_watch: pin_watch.clone(),
         sessions: Mutex::new(HashMap::new()),
         transfer_lock: tokio::sync::Mutex::new(()),
         pair_failures: Mutex::new(HashMap::new()),
@@ -129,11 +179,11 @@ pub async fn start(
             }
         }
     });
-    info!("수신 대기: {addr}, PIN {pin}");
+    info!("수신 대기: {addr} (30초 회전 PIN)");
     events.log("info", format!("수신 대기 중 · 포트 {addr}"));
     Ok(ServerHandle {
         addr,
-        pin,
+        pin_watch,
         shutdown: tx,
         accept_task: Mutex::new(Some(accept_task)),
         state,
@@ -270,6 +320,10 @@ async fn handle_control(
             )
             .await
         }
+        ControlMsg::Ping => {
+            conn.send_msg(&ControlMsg::Pong).await?;
+            Ok(())
+        }
         ControlMsg::BenchRequest {
             bench_id,
             bytes,
@@ -335,7 +389,7 @@ async fn pair(
         other => bail!("페어링 중 예상치 못한 메시지: {other:?}"),
     };
 
-    if !crate::identity::verify_proof(&state.pin, &conn.handshake_hash, &proof) {
+    if !state.pin_watch.verify(&conn.handshake_hash, &proof) {
         {
             let mut failures = state.pair_failures.lock();
             for k in [key.as_str(), "__global__"] {
@@ -1823,5 +1877,28 @@ mod tests {
         assert_eq!((r[0].start, r[0].end), (1, 4));
         assert_eq!((r[1].start, r[1].end), (10, 11));
         assert_eq!((r[2].start, r[2].end), (12, 13));
+    }
+
+    #[test]
+    fn rotating_pin_accepts_only_recent_windows() {
+        let seed = [3u8; 32];
+        let watch = PinWatch {
+            seed,
+            // 65s in: current window 2, previous window 1 is still accepted.
+            started: Instant::now() - Duration::from_secs(65),
+        };
+        let (pin, secs) = watch.current();
+        assert!(secs > 0.0 && secs <= 30.0, "countdown out of range: {secs}");
+
+        let hash = [7u8; 32];
+        let proof = crate::identity::pair_proof(&pin, &hash);
+        assert!(watch.verify(&hash, &proof));
+
+        let old = crate::identity::derive_pin(&seed, 0);
+        let old_proof = crate::identity::pair_proof(&old, &hash);
+        assert!(
+            !watch.verify(&hash, &old_proof),
+            "stale PIN must be rejected"
+        );
     }
 }

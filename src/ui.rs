@@ -102,12 +102,27 @@ struct LabResultUi {
     message: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PinKind {
+    Send,
+    Connect,
+}
+
 #[derive(Clone)]
 struct PinDialog {
-    transfer_id: u64,
+    kind: PinKind,
+    /// Transfer id (send) or connect id (peer-list connect).
+    id: u64,
+    peer_id: String,
     peer_name: String,
     pin: String,
     error: Option<String>,
+}
+
+#[derive(Clone)]
+struct Connecting {
+    id: u64,
+    peer_id: String,
 }
 
 pub struct App {
@@ -123,6 +138,9 @@ pub struct App {
     send_queue: VecDeque<QueuedSend>,
     pending: Option<PendingSend>,
     pin_dialog: Option<PinDialog>,
+    connecting: Option<Connecting>,
+    /// Files waiting for a first-time pairing: (peer_id, paths).
+    after_connect_paths: Option<(String, Vec<PathBuf>)>,
     path_chooser: Option<Vec<PathBuf>>,
     manual_open: bool,
     manual_addr: String,
@@ -303,8 +321,70 @@ fn status_pill(ui: &mut egui::Ui, text: &str, color: Color32) {
         });
 }
 
-fn pin_chip(ui: &mut egui::Ui, pin: &str) {
-    egui::Frame::NONE
+/// Points along a rounded-rect outline for a sweep animation.
+/// `from`/`to` are fractions of the perimeter (clockwise from top-left).
+fn rounded_rect_path(rect: Rect, radius: f32, from: f32, to: f32, steps: usize) -> Vec<Pos2> {
+    let r = radius
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5)
+        .max(0.0);
+    let (x0, y0, x1, y1) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let straight_w = (rect.width() - 2.0 * r).max(0.0);
+    let straight_h = (rect.height() - 2.0 * r).max(0.0);
+    let arc = std::f32::consts::FRAC_PI_2 * r;
+    let total = 2.0 * straight_w + 2.0 * straight_h + 4.0 * arc;
+    if total <= f32::EPSILON {
+        return vec![rect.center()];
+    }
+    let point = |d: f32| -> Pos2 {
+        let mut d = d.clamp(0.0, total);
+        if d <= straight_w {
+            return pos2(x0 + r + d, y0);
+        }
+        d -= straight_w;
+        if d <= arc {
+            let a = -std::f32::consts::FRAC_PI_2 + d / r;
+            return pos2(x1 - r + r * a.cos(), y0 + r + r * a.sin());
+        }
+        d -= arc;
+        if d <= straight_h {
+            return pos2(x1, y0 + r + d);
+        }
+        d -= straight_h;
+        if d <= arc {
+            let a = d / r;
+            return pos2(x1 - r + r * a.cos(), y1 - r + r * a.sin());
+        }
+        d -= arc;
+        if d <= straight_w {
+            return pos2(x1 - r - d, y1);
+        }
+        d -= straight_w;
+        if d <= arc {
+            let a = std::f32::consts::FRAC_PI_2 + d / r;
+            return pos2(x0 + r + r * a.cos(), y1 - r + r * a.sin());
+        }
+        d -= arc;
+        if d <= straight_h {
+            return pos2(x0, y1 - r - d);
+        }
+        d -= straight_h;
+        let a = std::f32::consts::PI + (d / r).min(std::f32::consts::FRAC_PI_2);
+        pos2(x0 + r + r * a.cos(), y0 + r + r * a.sin())
+    };
+
+    let n = steps.max(2);
+    let from = from.clamp(0.0, 1.0);
+    let to = to.clamp(0.0, 1.0);
+    (0..=n)
+        .map(|i| point((from + (to - from) * i as f32 / n as f32) * total))
+        .collect()
+}
+
+/// PIN chip with a 30 second border sweep that completes exactly when the PIN
+/// rotates.
+fn pin_chip(ui: &mut egui::Ui, pin: &str, secs: Option<f32>) {
+    let resp = egui::Frame::NONE
         .fill(with_alpha(WARN, 14))
         .stroke(Stroke::new(1.0, with_alpha(WARN, 50)))
         .corner_radius(CornerRadius::same(12))
@@ -331,8 +411,40 @@ fn pin_chip(ui: &mut egui::Ui, pin: &str) {
                         .color(WARN),
                 );
                 ui.label(RichText::new("PIN").size(9.5).color(DIM));
+                if let Some(s) = secs {
+                    ui.label(
+                        RichText::new(format!("{}초 후 갱신", s.ceil() as u32))
+                            .size(8.5)
+                            .color(FAINT),
+                    );
+                }
             });
         });
+
+    // Border sweep: one full lap per 30 second PIN window.
+    let rect = resp.response.rect.shrink(0.6);
+    let corner = 12.0;
+    let painter = ui.painter();
+    painter.add(egui::Shape::line(
+        rounded_rect_path(rect, corner, 0.0, 0.999, 96),
+        Stroke::new(1.0, with_alpha(WARN, 38)),
+    ));
+    if let Some(secs) = secs {
+        let window = rust_wifi_transfer::identity::PIN_WINDOW_SECS as f32;
+        let frac = ((window - secs) / window).clamp(0.0, 1.0);
+        if frac > 0.004 {
+            let mut pts = rounded_rect_path(rect, corner, 0.0, frac, 96);
+            let tip = pts.last().copied();
+            painter.add(egui::Shape::line(
+                std::mem::take(&mut pts),
+                Stroke::new(1.8, WARN),
+            ));
+            if let Some(tip) = tip {
+                painter.circle_filled(tip, 2.2, with_alpha(WARN, 120));
+                painter.circle_filled(tip, 1.0, Color32::WHITE);
+            }
+        }
+    }
 }
 
 fn drop_icon(ui: &mut egui::Ui, size: f32, accent: Color32, hovered: bool) {
@@ -460,6 +572,8 @@ impl App {
             send_queue: VecDeque::new(),
             pending: None,
             pin_dialog: None,
+            connecting: None,
+            after_connect_paths: None,
             path_chooser: if initial_paths.is_empty() {
                 None
             } else {
@@ -541,14 +655,16 @@ impl App {
                     transfer_id,
                     peer_name,
                 } => {
-                    if self
+                    let peer_id = self
                         .pending
                         .as_ref()
-                        .map(|p| p.id == transfer_id)
-                        .unwrap_or(false)
-                    {
+                        .filter(|p| p.id == transfer_id)
+                        .map(|p| p.peer_id.clone());
+                    if let Some(peer_id) = peer_id {
                         self.pin_dialog = Some(PinDialog {
-                            transfer_id,
+                            kind: PinKind::Send,
+                            id: transfer_id,
+                            peer_id,
                             peer_name,
                             pin: String::new(),
                             error: None,
@@ -560,8 +676,81 @@ impl App {
                     message,
                 } => {
                     if let Some(d) = &mut self.pin_dialog {
-                        if d.transfer_id == transfer_id {
+                        if d.kind == PinKind::Send && d.id == transfer_id {
                             d.error = Some(message);
+                        }
+                    }
+                }
+                AppEvent::ConnectPinRequired {
+                    connect_id,
+                    peer_name,
+                } => {
+                    if let Some(c) = &self.connecting {
+                        if c.id == connect_id && self.pin_dialog.is_none() {
+                            self.pin_dialog = Some(PinDialog {
+                                kind: PinKind::Connect,
+                                id: connect_id,
+                                peer_id: c.peer_id.clone(),
+                                peer_name,
+                                pin: String::new(),
+                                error: None,
+                            });
+                        }
+                    }
+                }
+                AppEvent::ConnectPinRejected {
+                    connect_id,
+                    message,
+                } => {
+                    // Wrong PIN: stop the spinner but keep the dialog for a retry.
+                    self.connecting = None;
+                    if let Some(d) = &mut self.pin_dialog {
+                        if d.kind == PinKind::Connect && d.id == connect_id {
+                            d.error = Some(message);
+                        }
+                    }
+                }
+                AppEvent::ConnectFinished {
+                    connect_id,
+                    peer_id,
+                    ok,
+                    message,
+                } => {
+                    let matches = self
+                        .connecting
+                        .as_ref()
+                        .map(|c| c.id == connect_id)
+                        .unwrap_or(false);
+                    if matches {
+                        self.connecting = None;
+                    }
+                    if ok
+                        && self
+                            .pin_dialog
+                            .as_ref()
+                            .map(|d| d.kind == PinKind::Connect && d.id == connect_id)
+                            .unwrap_or(false)
+                    {
+                        self.pin_dialog = None;
+                    }
+                    if ok {
+                        self.push_log("ok", message);
+                        self.selected_peer = Some(peer_id.clone());
+                        let queued = self
+                            .after_connect_paths
+                            .as_ref()
+                            .filter(|(queued_for, _)| *queued_for == peer_id)
+                            .map(|(_, paths)| paths.clone());
+                        if let Some(paths) = queued {
+                            self.after_connect_paths = None;
+                            self.enqueue_send(peer_id, paths, None);
+                        }
+                    } else {
+                        self.push_log("error", format!("연결 실패: {message}"));
+                        if let Some(d) = &mut self.pin_dialog {
+                            if d.kind == PinKind::Connect && d.id == connect_id {
+                                d.error = Some(message);
+                            }
                         }
                     }
                 }
@@ -579,7 +768,7 @@ impl App {
                     if self
                         .pin_dialog
                         .as_ref()
-                        .map(|d| d.transfer_id == info.id)
+                        .map(|d| d.kind == PinKind::Send && d.id == info.id)
                         .unwrap_or(false)
                     {
                         self.pin_dialog = None;
@@ -666,7 +855,7 @@ impl App {
                     if self
                         .pin_dialog
                         .as_ref()
-                        .map(|d| d.transfer_id == id)
+                        .map(|d| d.kind == PinKind::Send && d.id == id)
                         .unwrap_or(false)
                     {
                         self.pin_dialog = None;
@@ -840,6 +1029,33 @@ impl App {
         self.begin_send(dropped);
     }
 
+    fn peer_online(&self, id: &str) -> bool {
+        self.peers
+            .get(id)
+            .map(|p| !p.info.addrs.is_empty())
+            .unwrap_or(false)
+    }
+
+    fn peer_paired(&self, id: &str) -> bool {
+        self.cfg
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .find_paired_by_id(id)
+            .is_some()
+    }
+
+    /// A peer stays connected once paired: PIN is only needed on the first connect.
+    fn peer_connected(&self, id: &str) -> bool {
+        self.peer_online(id) && self.peer_paired(id)
+    }
+
+    fn connecting_peer(&self, id: &str) -> bool {
+        self.connecting
+            .as_ref()
+            .map(|c| c.peer_id == id)
+            .unwrap_or(false)
+    }
+
     fn begin_send(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
@@ -861,14 +1077,22 @@ impl App {
             .collect();
         if let Some(id) = self.selected_peer.clone() {
             if online.contains(&id) {
-                self.enqueue_send(id, paths, None);
+                if self.peer_connected(&id) {
+                    self.enqueue_send(id, paths, None);
+                } else {
+                    self.connect_then_send(id, paths);
+                }
                 return;
             }
         }
         if online.len() == 1 {
             let id = online[0].clone();
             self.selected_peer = Some(id.clone());
-            self.enqueue_send(id, paths, None);
+            if self.peer_connected(&id) {
+                self.enqueue_send(id, paths, None);
+            } else {
+                self.connect_then_send(id, paths);
+            }
             return;
         }
         self.path_chooser = Some(paths);
@@ -880,8 +1104,101 @@ impl App {
         }
     }
 
+    /// Files dropped on an unpaired (not yet connected) peer: pair first, then send.
+    fn connect_then_send(&mut self, peer_id: String, paths: Vec<PathBuf>) {
+        match &mut self.after_connect_paths {
+            Some((queued_for, existing)) if *queued_for == peer_id => {
+                for p in paths {
+                    if !existing.contains(&p) {
+                        existing.push(p);
+                    }
+                }
+            }
+            _ => self.after_connect_paths = Some((peer_id.clone(), paths)),
+        }
+        self.begin_connect(&peer_id);
+    }
+
+    /// Start the PIN / pairing flow for a discovered but not yet connected peer.
+    fn begin_connect(&mut self, peer_id: &str) {
+        if self.peer_paired(peer_id) {
+            // Paired peers are connected as soon as they are discovered.
+            return;
+        }
+        if self.connecting.is_some() || self.pin_dialog.is_some() {
+            self.push_log("warn", "이미 연결을 진행 중입니다");
+            return;
+        }
+        let Some(peer) = self.peers.get(peer_id) else {
+            self.push_log("error", "선택한 PC를 찾을 수 없습니다");
+            return;
+        };
+        if peer.info.addrs.is_empty() {
+            self.push_log("warn", "상대 PC가 오프라인입니다");
+            return;
+        }
+        let id = util::random_u64();
+        let peer_name = peer.info.name.clone();
+        self.pin_dialog = Some(PinDialog {
+            kind: PinKind::Connect,
+            id,
+            peer_id: peer_id.to_string(),
+            peer_name,
+            pin: String::new(),
+            error: None,
+        });
+    }
+
+    fn start_connect(&mut self, peer_id: String, pin: Option<String>) {
+        let Some(peer) = self.peers.get(&peer_id).map(|p| p.info.clone()) else {
+            self.push_log("error", "선택한 PC를 찾을 수 없습니다");
+            return;
+        };
+        if peer.addrs.is_empty() {
+            self.push_log("error", "상대 PC가 오프라인입니다");
+            return;
+        }
+        let pk = self
+            .cfg
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .find_paired_by_id(&peer_id)
+            .map(|p| p.public_key.clone())
+            .or_else(|| peer.pk_hex.clone());
+        let connect_id = match self.connecting.as_ref() {
+            Some(c) if c.peer_id == peer_id => c.id,
+            _ => self
+                .pin_dialog
+                .as_ref()
+                .filter(|d| d.kind == PinKind::Connect && d.peer_id == peer_id)
+                .map(|d| d.id)
+                .unwrap_or_else(util::random_u64),
+        };
+        self.connecting = Some(Connecting {
+            id: connect_id,
+            peer_id: peer_id.clone(),
+        });
+        let sent = self.runtime.send(Command::Connect {
+            addrs: peer.addrs.clone(),
+            peer_id,
+            peer_pk: pk,
+            pin,
+            connect_id,
+        });
+        if sent {
+            self.push_log("info", format!("{} 연결 중…", peer.name));
+        } else {
+            self.connecting = None;
+            self.push_log("error", "네트워크 런타임이 종료되었습니다");
+        }
+    }
+
     fn enqueue_send(&mut self, peer_id: String, paths: Vec<PathBuf>, pin: Option<String>) {
         if paths.is_empty() {
+            return;
+        }
+        if !self.peer_connected(&peer_id) {
+            self.connect_then_send(peer_id, paths);
             return;
         }
         let peer_name = self
@@ -920,6 +1237,13 @@ impl App {
                 self.push_log(
                     "warn",
                     format!("{}가 오프라인이라 대기열에서 제외했습니다", job.peer_name),
+                );
+                continue;
+            }
+            if !self.peer_connected(&job.peer_id) {
+                self.push_log(
+                    "warn",
+                    format!("{}가 연결되지 않아 대기열에서 제외했습니다", job.peer_name),
                 );
                 continue;
             }
@@ -1008,6 +1332,7 @@ impl App {
         ui: &mut egui::Ui,
         hovered: bool,
         selected: Option<&PeerInfo>,
+        selected_connected: bool,
         pulse: f32,
     ) {
         let stroke = if hovered {
@@ -1040,11 +1365,18 @@ impl App {
                             }),
                         );
                         match selected {
-                            Some(p) if !p.addrs.is_empty() => {
+                            Some(p) if !p.addrs.is_empty() && selected_connected => {
                                 ui.label(
                                     RichText::new(format!("받는 PC · {}", p.name))
                                         .size(9.5)
                                         .color(ACCENT),
+                                );
+                            }
+                            Some(p) if !p.addrs.is_empty() => {
+                                ui.label(
+                                    RichText::new(format!("{} · 연결 필요 (PIN 1회)", p.name))
+                                        .size(9.5)
+                                        .color(WARN),
                                 );
                             }
                             _ => {
@@ -1152,8 +1484,7 @@ impl App {
             .find_paired_by_id(&peer_id)
             .is_some();
         if !paired {
-            self.lab_msg =
-                Some("먼저 PIN 페어링이 필요합니다. 파일을 한 번 전송해 페어링하세요.".into());
+            self.lab_msg = Some("먼저 주변 PC 목록에서 이 PC를 연결하세요 (PIN 1회).".into());
             return;
         }
         let busy = self.pending.is_some()
@@ -1412,7 +1743,11 @@ impl App {
                     }
                 });
             if !paired {
-                ui.label(RichText::new("PIN 페어링 필요").size(10.0).color(WARN));
+                ui.label(
+                    RichText::new("먼저 PC 연결 필요 (PIN 1회)")
+                        .size(10.0)
+                        .color(WARN),
+                );
             }
         });
         ui.horizontal(|ui| {
@@ -1732,6 +2067,7 @@ impl App {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let pin_secs = *self.info.pin_secs.read().unwrap_or_else(|e| e.into_inner());
         let err = self
             .info
             .error
@@ -1788,7 +2124,9 @@ impl App {
 
                 ui.add_space(8.0);
                 if let Some(pin) = &pin {
-                    pin_chip(ui, pin);
+                    pin_chip(ui, pin, pin_secs);
+                    // Keep the border sweep animating while the PIN is shown.
+                    ui.ctx().request_repaint_after(Duration::from_millis(70));
                     ui.add_space(8.0);
                 }
                 let (status_text, status_color) = if pin.is_some() {
@@ -1837,9 +2175,14 @@ impl App {
             .values()
             .map(|p| (p.info.clone(), p.manual))
             .collect();
+        let connected_count = peers
+            .iter()
+            .filter(|(p, _)| !p.addrs.is_empty() && (p.paired || paired_ids.contains(&p.id)))
+            .count();
         let time = ui.input(|i| i.time);
         let mut action: Option<Action> = None;
         let mut clicked: Option<String> = None;
+        let mut connect: Option<String> = None;
 
         egui::ScrollArea::vertical()
             .id_salt("sidebar")
@@ -1930,6 +2273,13 @@ impl App {
                             .size(10.0)
                             .color(DIM),
                     );
+                    if connected_count > 0 {
+                        ui.label(
+                            RichText::new(format!("· 연결 {connected_count}"))
+                                .size(9.5)
+                                .color(OK),
+                        );
+                    }
                 });
                 ui.add_space(8.0);
 
@@ -1947,6 +2297,14 @@ impl App {
                         let online = !info.addrs.is_empty();
                         let selected = self.selected_peer.as_deref() == Some(info.id.as_str());
                         let paired = info.paired || paired_ids.contains(&info.id);
+                        let connected = online && paired;
+                        let is_connecting = self.connecting_peer(&info.id);
+                        let pin_waiting = self
+                            .pin_dialog
+                            .as_ref()
+                            .map(|d| d.kind == PinKind::Connect && d.peer_id == info.id)
+                            .unwrap_or(false);
+                        let mut connect_rect: Option<Rect> = None;
                         let fill = if selected { CARD_HI } else { CARD };
                         let shadow = if selected {
                             egui::Shadow {
@@ -2014,16 +2372,70 @@ impl App {
                                         });
                                     });
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let (label, color) = if selected {
-                                            ("● 선택됨", ACCENT)
-                                        } else if paired {
-                                            ("● PIN 불필요", OK)
+                                        let (label, color) = if !online {
+                                            ("● 오프라인", FAINT)
+                                        } else if is_connecting {
+                                            ("● 연결 중", ACCENT)
+                                        } else if pin_waiting {
+                                            ("● PIN 입력", ACCENT)
+                                        } else if connected {
+                                            (
+                                                if selected {
+                                                    "● 선택 · 연결됨"
+                                                } else {
+                                                    "● 연결됨"
+                                                },
+                                                OK,
+                                            )
                                         } else {
-                                            ("● PIN 필요", WARN)
+                                            (
+                                                if selected {
+                                                    "● 선택 · 미연결"
+                                                } else {
+                                                    "● 미연결"
+                                                },
+                                                WARN,
+                                            )
                                         };
                                         ui.label(
                                             RichText::new(label).size(9.0).strong().color(color),
                                         );
+                                        if is_connecting {
+                                            ui.add(egui::Spinner::new().size(11.0).color(ACCENT));
+                                        } else if online && !connected && !pin_waiting {
+                                            // Painted chip: the whole card is clickable, so the
+                                            // click target is resolved by pointer position below.
+                                            let (rect, chip) = ui.allocate_exact_size(
+                                                vec2(46.0, 21.0),
+                                                Sense::hover(),
+                                            );
+                                            connect_rect = Some(rect);
+                                            let chip_fill = if chip.hovered() {
+                                                Color32::from_rgb(110, 180, 255)
+                                            } else {
+                                                ACCENT
+                                            };
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                CornerRadius::same(6),
+                                                chip_fill,
+                                            );
+                                            ui.painter().text(
+                                                rect.center(),
+                                                Align2::CENTER_CENTER,
+                                                "연결",
+                                                FontId::proportional(10.5),
+                                                Color32::WHITE,
+                                            );
+                                            if chip.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                                chip.on_hover_text(
+                                                    "PIN을 한 번만 입력하면 이후에는 자동으로 연결됩니다",
+                                                );
+                                            }
+                                        }
                                     });
                                 });
                                 if let Some(fp) = &info.fingerprint {
@@ -2043,7 +2455,12 @@ impl App {
                             );
                         }
                         if response.clicked() {
-                            clicked = Some(info.id.clone());
+                            match (response.interact_pointer_pos(), connect_rect) {
+                                (Some(p), Some(r)) if r.contains(p) => {
+                                    connect = Some(info.id.clone())
+                                }
+                                _ => clicked = Some(info.id.clone()),
+                            }
                         }
                         ui.add_space(7.0);
                     }
@@ -2174,7 +2591,10 @@ impl App {
                     });
             });
 
-        if let Some(id) = clicked {
+        if let Some(id) = connect {
+            self.selected_peer = Some(id.clone());
+            self.begin_connect(&id);
+        } else if let Some(id) = clicked {
             self.selected_peer = Some(id);
         }
         if let Some(a) = action {
@@ -2309,6 +2729,11 @@ impl App {
             .as_ref()
             .and_then(|id| self.peers.get(id))
             .map(|p| p.info.clone());
+        let selected_connected = self
+            .selected_peer
+            .as_ref()
+            .map(|id| self.peer_connected(id))
+            .unwrap_or(false);
         let active = self.transfers.iter().filter(|t| !t.done).count();
         let done = self.transfers.iter().filter(|t| t.done && t.ok).count();
         let total_speed: f64 = self
@@ -2335,7 +2760,13 @@ impl App {
                 // ---------------- Drop zone ----------------
                 let compact = !self.transfers.is_empty();
                 if compact {
-                    self.compact_drop_bar(ui, hovered, selected.as_ref(), pulse);
+                    self.compact_drop_bar(
+                        ui,
+                        hovered,
+                        selected.as_ref(),
+                        selected_connected,
+                        pulse,
+                    );
                 } else {
                     let hero_stroke = if hovered {
                         with_alpha(ACCENT, (150.0 + pulse * 90.0) as u8)
@@ -2378,7 +2809,7 @@ impl App {
                                 );
                                 ui.add_space(2.0);
                                 match &selected {
-                                    Some(p) if !p.addrs.is_empty() => {
+                                    Some(p) if !p.addrs.is_empty() && selected_connected => {
                                         egui::Frame::NONE
                                             .fill(with_alpha(ACCENT, 14))
                                             .stroke(Stroke::new(1.0, with_alpha(ACCENT, 45)))
@@ -2397,6 +2828,16 @@ impl App {
                                                     );
                                                 });
                                             });
+                                    }
+                                    Some(p) if !p.addrs.is_empty() => {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} · 파일을 놓으면 PIN을 한 번 입력하고 연결합니다",
+                                                p.name
+                                            ))
+                                            .size(11.0)
+                                            .color(WARN),
+                                        );
                                     }
                                     _ => {
                                         ui.label(
@@ -2931,13 +3372,16 @@ impl App {
                         );
                     }
                     for p in peers {
+                        let connected = self.peer_connected(&p.info.id);
+                        let label = if connected {
+                            format!("{}  ({})", p.info.name, p.info.arch)
+                        } else {
+                            format!("{}  ({}) · PIN 필요", p.info.name, p.info.arch)
+                        };
                         if ui
                             .add(
-                                egui::Button::new(
-                                    RichText::new(format!("{}  ({})", p.info.name, p.info.arch))
-                                        .size(14.0),
-                                )
-                                .min_size(egui::vec2(260.0, 34.0)),
+                                egui::Button::new(RichText::new(label).size(13.0))
+                                    .min_size(egui::vec2(260.0, 34.0)),
                             )
                             .clicked()
                         {
@@ -2958,10 +3402,11 @@ impl App {
             }
         }
 
-        // PIN dialog for first-time pairing.
+        // PIN dialog for the first connection (pairing).
         if let Some(mut dialog) = self.pin_dialog.take() {
             let mut submit = false;
             let mut cancel = false;
+            let busy = self.connecting_peer(&dialog.peer_id);
             egui::Window::new("페어링 PIN")
                 .collapsible(false)
                 .resizable(false)
@@ -2975,6 +3420,11 @@ impl App {
                         .size(12.5)
                         .color(DIM),
                     );
+                    ui.label(
+                        RichText::new("PIN은 이 PC를 처음 연결할 때만 필요합니다.")
+                            .size(9.5)
+                            .color(FAINT),
+                    );
                     ui.add_space(8.0);
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut dialog.pin)
@@ -2983,7 +3433,7 @@ impl App {
                             .desired_width(180.0)
                             .char_limit(6),
                     );
-                    if !resp.has_focus() {
+                    if !resp.has_focus() && !busy && dialog.error.is_none() {
                         resp.request_focus();
                     }
                     if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -2992,9 +3442,19 @@ impl App {
                     if let Some(err) = &dialog.error {
                         ui.label(RichText::new(err).size(12.0).color(ERR));
                     }
+                    if busy {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(13.0).color(ACCENT));
+                            ui.label(RichText::new("연결하는 중…").size(10.5).color(ACCENT));
+                        });
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.button("연결").clicked() {
+                        let can_submit = !busy && dialog.pin.len() >= 4;
+                        if ui
+                            .add_enabled(can_submit, egui::Button::new("연결"))
+                            .clicked()
+                        {
                             submit = true;
                         }
                         if ui.button("취소").clicked() {
@@ -3002,12 +3462,26 @@ impl App {
                         }
                     });
                 });
-            if submit && dialog.pin.len() >= 4 {
-                self.pin_dialog = Some(dialog.clone());
-                self.apply_action(Action::RetryPin(dialog.transfer_id, dialog.pin.clone()));
+            if submit && !busy && dialog.pin.len() >= 4 {
+                match dialog.kind {
+                    PinKind::Send => {
+                        self.pin_dialog = Some(dialog.clone());
+                        self.apply_action(Action::RetryPin(dialog.id, dialog.pin.clone()));
+                    }
+                    PinKind::Connect => {
+                        self.pin_dialog = Some(dialog.clone());
+                        self.start_connect(dialog.peer_id.clone(), Some(dialog.pin.clone()));
+                    }
+                }
             } else if cancel {
-                self.pending = None;
-                self.pump_queue();
+                if dialog.kind == PinKind::Send {
+                    self.pending = None;
+                    self.pump_queue();
+                } else {
+                    // Keep the in-flight attempt so it can clean up; just drop queued files.
+                    self.after_connect_paths = None;
+                    self.push_log("info", "연결을 취소했습니다");
+                }
             } else {
                 self.pin_dialog = Some(dialog);
             }

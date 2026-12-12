@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
@@ -43,6 +44,14 @@ pub enum Command {
     Probe {
         addr: SocketAddr,
     },
+    /// Pair / verify a peer from the device list without sending files.
+    Connect {
+        addrs: Vec<SocketAddr>,
+        peer_id: String,
+        peer_pk: Option<String>,
+        pin: Option<String>,
+        connect_id: u64,
+    },
     Restart,
     Shutdown,
 }
@@ -50,6 +59,8 @@ pub enum Command {
 #[derive(Clone, Default)]
 pub struct RuntimeInfo {
     pub pin: Arc<RwLock<Option<String>>>,
+    /// Seconds until the PIN rotates (30 second window, fractional for the ring).
+    pub pin_secs: Arc<RwLock<Option<f32>>>,
     pub addr: Arc<RwLock<Option<SocketAddr>>>,
     pub error: Arc<RwLock<Option<String>>>,
 }
@@ -133,6 +144,8 @@ async fn net_main(
         }
     };
     let cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let mut pin_ticker = Arc::new(AtomicBool::new(false));
+    spawn_pin_ticker(&services.0, &info, &pin_ticker);
 
     while let Some(cmd) = rx.recv().await {
         match cmd {
@@ -254,6 +267,70 @@ async fn net_main(
                     }
                 });
             }
+            Command::Connect {
+                addrs,
+                peer_id,
+                peer_pk,
+                pin,
+                connect_id,
+            } => {
+                if addrs.is_empty() {
+                    events.emit(AppEvent::ConnectFinished {
+                        connect_id,
+                        peer_id,
+                        ok: false,
+                        message: "상대 주소를 찾을 수 없습니다".into(),
+                    });
+                    continue;
+                }
+                let identity = identity.clone();
+                let cfg = cfg.clone();
+                let events = events.clone();
+                let event_peer_id = peer_id.clone();
+                tokio::spawn(async move {
+                    let req = client::ConnectRequest {
+                        addrs,
+                        expected_id: Some(peer_id),
+                        expected_pk_hex: peer_pk,
+                        pin,
+                        connect_id,
+                    };
+                    match client::connect_peer(&identity, cfg, req, events.clone()).await {
+                        Ok(outcome) => {
+                            events.emit(AppEvent::ConnectFinished {
+                                connect_id,
+                                peer_id: event_peer_id,
+                                ok: true,
+                                message: if outcome.paired_now {
+                                    format!("{} 연결 및 페어링 완료", outcome.peer.name)
+                                } else {
+                                    format!("{} 연결됨", outcome.peer.name)
+                                },
+                            });
+                        }
+                        Err(SendError::PinRequired { peer }) => {
+                            events.emit(AppEvent::ConnectPinRequired {
+                                connect_id,
+                                peer_name: peer,
+                            });
+                        }
+                        Err(SendError::WrongPin(message)) => {
+                            events.emit(AppEvent::ConnectPinRejected {
+                                connect_id,
+                                message,
+                            });
+                        }
+                        Err(SendError::Other(e)) => {
+                            events.emit(AppEvent::ConnectFinished {
+                                connect_id,
+                                peer_id: event_peer_id,
+                                ok: false,
+                                message: format!("{e:#}"),
+                            });
+                        }
+                    }
+                });
+            }
             Command::Probe { addr } => {
                 let identity = identity.clone();
                 let cfg = cfg.clone();
@@ -284,6 +361,7 @@ async fn net_main(
                 });
             }
             Command::Restart => {
+                pin_ticker.store(true, Ordering::Relaxed);
                 if let Some(server) = services.0.take() {
                     server.stop();
                     server.join();
@@ -292,6 +370,8 @@ async fn net_main(
                     tokio::task::spawn_blocking(move || drop(disc)).await.ok();
                 }
                 services = start_services(&identity, &cfg, &events, &info).await;
+                pin_ticker = Arc::new(AtomicBool::new(false));
+                spawn_pin_ticker(&services.0, &info, &pin_ticker);
             }
             Command::Shutdown => {
                 inbox.take();
@@ -310,6 +390,31 @@ async fn net_main(
     }
 }
 
+/// Refresh the displayed PIN (and its countdown) while the receiver runs.
+fn spawn_pin_ticker(
+    server: &Option<server::ServerHandle>,
+    info: &RuntimeInfo,
+    stop: &Arc<AtomicBool>,
+) {
+    let Some(server) = server else {
+        return;
+    };
+    let watch = server.pin_watch();
+    let info = info.clone();
+    let stop = stop.clone();
+    tokio::spawn(async move {
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let (pin, secs) = watch.current();
+            *info.pin.write().unwrap_or_else(|e| e.into_inner()) = Some(pin);
+            *info.pin_secs.write().unwrap_or_else(|e| e.into_inner()) = Some(secs);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+}
+
 async fn start_services(
     identity: &Identity,
     cfg: &SharedConfig,
@@ -323,13 +428,16 @@ async fn start_services(
     let bind = SocketAddr::from(([0u8, 0, 0, 0], port));
     let server = match server::start(bind, identity.clone(), cfg.clone(), events.clone()).await {
         Ok(h) => {
-            *info.pin.write().unwrap_or_else(|e| e.into_inner()) = Some(h.pin.clone());
+            let (pin, secs) = h.pin_watch().current();
+            *info.pin.write().unwrap_or_else(|e| e.into_inner()) = Some(pin);
+            *info.pin_secs.write().unwrap_or_else(|e| e.into_inner()) = Some(secs);
             *info.addr.write().unwrap_or_else(|e| e.into_inner()) = Some(h.addr);
             *info.error.write().unwrap_or_else(|e| e.into_inner()) = None;
             Some(h)
         }
         Err(e) => {
             *info.pin.write().unwrap_or_else(|e| e.into_inner()) = None;
+            *info.pin_secs.write().unwrap_or_else(|e| e.into_inner()) = None;
             *info.error.write().unwrap_or_else(|e| e.into_inner()) =
                 Some(format!("포트 {port} 수신을 시작할 수 없습니다: {e:#}"));
             events.log(
