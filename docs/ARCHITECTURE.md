@@ -146,6 +146,8 @@ Sender                                  Receiver
 
 ## 5. 프로토콜
 
+> 바이트 단위 프레이밍, 인증/세션, 전체 메시지 레퍼런스와 타임아웃은 [PROTOCOL.md](PROTOCOL.md)를 참고하세요.
+
 ### 5.1 프레임
 
 Noise 평문 내부:
