@@ -17,7 +17,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -48,7 +48,7 @@ jobs:
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Linux GUI build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -62,10 +62,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - uses: ilammy/msvc-dev-cmd@v1
+      # ilammy/msvc-dev-cmd still ships Node 20, so set the VS environment
+      # directly instead of pulling a deprecated runtime action.
+      - name: Set up MSVC environment
         if: runner.os == 'Windows'
-        with:
-          arch: ${{ matrix.msvc_arch }}
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          if (-not $vsPath) { throw 'Visual Studio installation not found' }
+          $devCmd = Join-Path $vsPath 'Common7\Tools\VsDevCmd.bat'
+          $lines = cmd /c "`"$devCmd`" -arch=${{ matrix.msvc_arch }} -host_arch=amd64 >nul && set"
+          foreach ($line in $lines) {
+            if ($line -match '^([^=]+)=(.*)$') {
+              "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
+          }
       - name: Build release
         run: cargo build --release --target ${{ matrix.target }} --bins
       - name: Package (Windows)
@@ -90,7 +104,7 @@ jobs:
           cp -r docs dist/docs
           tar -C dist -czf "rust-wifi-transfer-${{ matrix.name }}.tar.gz" .
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rust-wifi-transfer-${{ matrix.name }}
           path: |
@@ -105,7 +119,7 @@ jobs:
     runs-on: macos-15
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
@@ -124,7 +138,7 @@ jobs:
           cp -r docs dist/docs
           tar -C dist -czf rust-wifi-transfer-macos-arm64.tar.gz .
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rust-wifi-transfer-macos-arm64
           path: rust-wifi-transfer-macos-arm64.tar.gz
@@ -138,7 +152,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Checksums
@@ -148,6 +162,6 @@ jobs:
           find . -type f \( -name '*.zip' -o -name '*.tar.gz' \) -exec sha256sum {} + \
             | sed -E 's|\./[^/]+/||' | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: artifacts/**/*
