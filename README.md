@@ -184,6 +184,8 @@ cargo test --lib --test transfer
 
 실제 와이어 프로토콜(프레이밍, 인증/세션, 메시지 레퍼런스, 범위·검증, 타임아웃)은 [docs/PROTOCOL.md](docs/PROTOCOL.md)에 정리되어 있습니다.
 
+속도 병목 분석과 개선 우선순위는 [docs/PERFORMANCE_REVIEW.md](docs/PERFORMANCE_REVIEW.md)를 참고하세요.
+
 전송 방식 벤치마크·선택 기능은 [docs/TRANSPORT_LAB.md](docs/TRANSPORT_LAB.md)에 정리되어 있습니다. 1단계(TCP+Noise / TCP plain 실측과 결과 적용)는 구현되어 있고, QUIC/WebSocket/FTP 비교 기준과 Auto 선택 정책, 단계별 계획이 함께 들어 있습니다.
 
 ## 라이선스
