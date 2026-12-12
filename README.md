@@ -21,13 +21,19 @@ Windows PC ↔ PC **끌어다 놓기(drag & drop)** 파일 전송 도구. 같은
 
 ## 요구 사항
 
-- Windows 10 (1809+) / Windows 11, **64비트** (Intel/AMD `x64` 또는 ARM64)
+- **Windows 10 (1809+) / 11** — `x64` 또는 `ARM64`
+- **macOS 14+** — Apple Silicon (`arm64`)
+- **Linux** — `x64` 또는 `arm64` (X11/Wayland, OpenGL)
 - 두 PC가 같은 서브넷에 있거나, 수동 IP로 연결 가능해야 함
-- 32비트 Windows는 지원하지 않습니다 (여기서 "x86"은 x86_64를 의미)
+- 32비트는 지원하지 않습니다
+
+> 와이어 프로토콜과 전송 엔진은 모든 플랫폼에서 동일합니다. 탐색기 `보내기` 메뉴,
+> 긴 경로(`\\?\`)·스파스 파일·NTFS 속성 최적화, Windows 방화벽 규칙은 **Windows 전용**입니다.
+> macOS/Linux 빌드는 GUI + CLI와 동일한 프로토콜을 제공합니다.
 
 ## 빠른 시작
 
-1. 두 PC에서 `rust-wifi-transfer.exe`를 실행합니다. (관리자 권한으로 실행하지 마세요 — 드래그 앤 드롭이 막힙니다.)
+1. 두 PC에서 앱을 실행합니다. Windows는 `rust-wifi-transfer.exe`, macOS/Linux는 압축을 푼 뒤 `./rust-wifi-transfer`입니다. (Windows에서 관리자 권한으로 실행하지 마세요 — 드래그 앤 드롭이 막힙니다.)
 2. 처음 실행 시 Windows 방화벽 허용 창이 뜨면 **개인 네트워크**를 허용합니다. 창이 뜨지 않으면 앱의 `설정 → 방화벽 규칙 추가`를 누르거나 아래 명령을 관리자 PowerShell에서 실행합니다.
    ```powershell
    netsh advfirewall firewall add rule name="RustWiFiTransfer" dir=in action=allow program="C:\path\to\rust-wifi-transfer.exe" enable=yes profile=private,domain
@@ -133,20 +139,37 @@ rust-wifi-transfer-cli probe 192.168.0.20:45899
 
 ## 빌드
 
-### Windows에서
+`v*` 태그를 푸시하면 GitHub Actions가 5개 플랫폼 바이너리를 만들어 릴리스에 첨부합니다.
 
-```powershell
+| 플랫폼 | 러너 | 타깃 | 패키지 |
+|---|---|---|---|
+| Windows x64 | `windows-latest` | `x86_64-pc-windows-msvc` | `rust-wifi-transfer-windows-x64.zip` |
+| Windows ARM64 | `windows-latest` | `aarch64-pc-windows-msvc` | `rust-wifi-transfer-windows-arm64.zip` |
+| Linux x64 | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `rust-wifi-transfer-linux-x64.tar.gz` |
+| Linux ARM64 | `ubuntu-24.04-arm` | `aarch64-unknown-linux-gnu` | `rust-wifi-transfer-linux-arm64.tar.gz` |
+| macOS Apple Silicon | `macos-14` | `aarch64-apple-darwin` | `rust-wifi-transfer-macos-arm64.tar.gz` |
+
+릴리스에는 `SHA256SUMS.txt`도 함께 첨부됩니다. 서명되지 않은 바이너리이므로 macOS는
+Gatekeeper, Windows는 SmartScreen 경고가 뜰 수 있습니다.
+
+### 로컬 빌드
+
+```bash
+# 현재 플랫폼
+cargo build --release --bins
+
+# Windows (Visual Studio Build Tools + ARM64 구성 요소 필요)
 rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
-cargo build --release --target x86_64-pc-windows-msvc
-cargo build --release --target aarch64-pc-windows-msvc
+cargo build --release --target x86_64-pc-windows-msvc --bins
+cargo build --release --target aarch64-pc-windows-msvc --bins
+
+# macOS (Apple Silicon)
+rustup target add aarch64-apple-darwin
+cargo build --release --target aarch64-apple-darwin --bins
 ```
 
-결과물:
-
-- `target\x86_64-pc-windows-msvc\release\rust-wifi-transfer.exe`, `rust-wifi-transfer-cli.exe`
-- `target\aarch64-pc-windows-msvc\release\rust-wifi-transfer.exe`, `rust-wifi-transfer-cli.exe`
-
-ARM64 빌드는 Visual Studio Build Tools의 **ARM64 구성 요소**가 필요합니다.
+Linux GUI 빌드에는 개발 패키지가 필요합니다:
+`libxkbcommon-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libwayland-dev`.
 
 ### macOS/Linux에서 크로스 컴파일
 
