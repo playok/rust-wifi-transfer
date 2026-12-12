@@ -147,7 +147,7 @@ rust-wifi-transfer-cli probe 192.168.0.20:45899
 | Windows ARM64 | `windows-latest` | `aarch64-pc-windows-msvc` | `rust-wifi-transfer-windows-arm64.zip` |
 | Linux x64 | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `rust-wifi-transfer-linux-x64.tar.gz` |
 | Linux ARM64 | `ubuntu-24.04-arm` | `aarch64-unknown-linux-gnu` | `rust-wifi-transfer-linux-arm64.tar.gz` |
-| macOS Apple Silicon | `macos-14` | `aarch64-apple-darwin` | `rust-wifi-transfer-macos-arm64.tar.gz` |
+| macOS Apple Silicon | `macos-15` | `aarch64-apple-darwin` | `rust-wifi-transfer-macos-arm64.tar.gz` |
 
 릴리스에는 `SHA256SUMS.txt`도 함께 첨부됩니다. 서명되지 않은 바이너리이므로 macOS는
 Gatekeeper, Windows는 SmartScreen 경고가 뜰 수 있습니다. macOS 러너는 GitHub의 Apple Silicon
