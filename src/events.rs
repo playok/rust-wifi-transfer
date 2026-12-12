@@ -100,6 +100,11 @@ pub enum AppEvent {
         connect_id: u64,
         message: String,
     },
+    /// A peer authenticated with this PC's PIN (inbound connect).
+    PeerConnected {
+        peer_id: String,
+        peer_name: String,
+    },
     /// Peer-list connect finished (pairing included on first use).
     ConnectFinished {
         connect_id: u64,

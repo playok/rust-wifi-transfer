@@ -346,6 +346,9 @@ fn spawn_printer(rx: std::sync::mpsc::Receiver<AppEvent>) -> std::thread::JoinHa
                 AppEvent::ConnectPinRejected { message, .. } => {
                     eprintln!("연결 PIN 오류: {message}");
                 }
+                AppEvent::PeerConnected { peer_name, .. } => {
+                    println!("연결됨: {peer_name}");
+                }
                 AppEvent::ConnectFinished { ok, message, .. } => {
                     if ok {
                         println!("{message}");

@@ -688,6 +688,11 @@ impl App {
                         }
                     }
                 }
+                AppEvent::PeerConnected { peer_id, peer_name } => {
+                    // The other side authenticated with our PIN.
+                    self.connected.insert(peer_id);
+                    self.push_log("ok", format!("{peer_name} 연결됨"));
+                }
                 AppEvent::ConnectPinRequired {
                     connect_id,
                     peer_name,

@@ -290,6 +290,10 @@ async fn handle_control(
             bail!("페어링 거부됨");
         }
         pair(&conn, &device, remote_pk, &state).await?;
+        state.events.emit(AppEvent::PeerConnected {
+            peer_id: device.id.clone(),
+            peer_name: device.name.clone(),
+        });
     }
 
     if accepted_plain {
@@ -347,7 +351,12 @@ async fn handle_control(
         }
         ControlMsg::PairRequest { proof } => {
             if paired {
-                authenticate_paired(&conn, remote_pk, &state, &proof).await
+                authenticate_paired(&conn, remote_pk, &state, &proof).await?;
+                state.events.emit(AppEvent::PeerConnected {
+                    peer_id: device.id.clone(),
+                    peer_name: device.name.clone(),
+                });
+                Ok(())
             } else {
                 bail!("이미 페어링 처리가 끝난 연결입니다")
             }

@@ -29,7 +29,7 @@ async fn connect_requires_pin_every_session() {
         ..Default::default()
     }));
 
-    let (events, _rx) = EventBus::new();
+    let (events, rx) = EventBus::new();
     let handle = server::start(
         "127.0.0.1:0".parse().unwrap(),
         server_id.clone(),
@@ -106,6 +106,26 @@ async fn connect_requires_pin_every_session() {
     .expect("pairing connect failed");
     assert_eq!(outcome.peer.id, server_id.id);
     assert!(outcome.paired_now);
+
+    // The receiving side must learn about the inbound authenticated peer so its
+    // device list can show "connected" too.
+    let mut notified = false;
+    for _ in 0..100 {
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(
+                ev,
+                rust_wifi_transfer::events::AppEvent::PeerConnected { ref peer_id, .. }
+                    if *peer_id == client_id.id
+            ) {
+                notified = true;
+            }
+        }
+        if notified {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(notified, "receiver was not notified about the connection");
     assert!(
         client_cfg
             .read()
