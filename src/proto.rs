@@ -13,7 +13,7 @@ pub const MAX_CONTROL_MSG: usize = 60 * 1024;
 /// Default size of a work range handed to one data connection.
 pub const DEFAULT_RANGE_BYTES: u32 = 8 * 1024 * 1024;
 
-pub const PROTO_VERSION: u16 = 4;
+pub const PROTO_VERSION: u16 = 5;
 
 pub const SERVICE_TYPE: &str = "_rustwifi._tcp.local.";
 pub const UDP_DISCOVERY_PORT: u16 = 45898;

@@ -345,7 +345,84 @@ async fn handle_control(
             )
             .await
         }
+        ControlMsg::PairRequest { proof } => {
+            if paired {
+                authenticate_paired(&conn, remote_pk, &state, &proof).await
+            } else {
+                bail!("이미 페어링 처리가 끝난 연결입니다")
+            }
+        }
         ControlMsg::Cancel { reason } => bail!("송신측 취소: {reason}"),
+        other => bail!("인증 후 예상치 못한 메시지: {other:?}"),
+    }
+}
+
+/// Remove expired failures and report whether this key is locked out.
+fn pair_blocked(state: &ServerState, key: &str) -> bool {
+    let mut failures = state.pair_failures.lock();
+    failures.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(600));
+    let per_peer = failures
+        .get(key)
+        .map(|(count, _)| *count >= 5)
+        .unwrap_or(false);
+    let global = failures
+        .get("__global__")
+        .map(|(count, _)| *count >= 30)
+        .unwrap_or(false);
+    per_peer || global
+}
+
+fn record_pair_failure(state: &ServerState, key: &str) {
+    let mut failures = state.pair_failures.lock();
+    for k in [key, "__global__"] {
+        let e = failures.entry(k.to_string()).or_insert((0, Instant::now()));
+        e.0 += 1;
+        e.1 = Instant::now();
+    }
+}
+
+/// Verify a PIN proof on an already paired connection (per-session auth).
+async fn authenticate_paired(
+    conn: &Conn,
+    remote_pk: [u8; 32],
+    state: &ServerState,
+    proof: &[u8],
+) -> Result<()> {
+    let key = hex::encode(remote_pk);
+    if pair_blocked(state, &key) {
+        let _ = conn
+            .send_msg(&ControlMsg::PairResult {
+                ok: false,
+                error: Some("PIN 시도가 너무 많습니다. 잠시 후 다시 시도하세요".into()),
+            })
+            .await;
+        bail!("PIN 시도 제한");
+    }
+    if !state.pin_watch.verify(&conn.handshake_hash, proof) {
+        record_pair_failure(state, &key);
+        let _ = conn
+            .send_msg(&ControlMsg::PairResult {
+                ok: false,
+                error: Some("PIN이 올바르지 않습니다".into()),
+            })
+            .await;
+        bail!("PIN 불일치");
+    }
+    conn.send_msg(&ControlMsg::PairResult {
+        ok: true,
+        error: None,
+    })
+    .await?;
+
+    // The caller sends Ping right after authentication; nothing else is allowed.
+    let next = tokio::time::timeout(Duration::from_secs(120), conn.recv_msg())
+        .await
+        .context("인증 후 메시지 시간 초과")??;
+    match next {
+        ControlMsg::Ping => {
+            conn.send_msg(&ControlMsg::Pong).await?;
+            Ok(())
+        }
         other => bail!("인증 후 예상치 못한 메시지: {other:?}"),
     }
 }
@@ -357,20 +434,7 @@ async fn pair(
     state: &ServerState,
 ) -> Result<()> {
     let key = hex::encode(remote_pk);
-    let blocked = {
-        let mut failures = state.pair_failures.lock();
-        failures.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(600));
-        let per_peer = failures
-            .get(&key)
-            .map(|(count, _)| *count >= 5)
-            .unwrap_or(false);
-        let global = failures
-            .get("__global__")
-            .map(|(count, _)| *count >= 30)
-            .unwrap_or(false);
-        per_peer || global
-    };
-    if blocked {
+    if pair_blocked(state, &key) {
         let _ = conn
             .send_msg(&ControlMsg::PairResult {
                 ok: false,
@@ -390,14 +454,7 @@ async fn pair(
     };
 
     if !state.pin_watch.verify(&conn.handshake_hash, &proof) {
-        {
-            let mut failures = state.pair_failures.lock();
-            for k in [key.as_str(), "__global__"] {
-                let e = failures.entry(k.to_string()).or_insert((0, Instant::now()));
-                e.0 += 1;
-                e.1 = Instant::now();
-            }
-        }
+        record_pair_failure(state, &key);
         let _ = conn
             .send_msg(&ControlMsg::PairResult {
                 ok: false,

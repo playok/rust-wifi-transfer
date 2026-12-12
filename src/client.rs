@@ -169,23 +169,7 @@ async fn establish(
                 })
             }
         };
-        let proof = crate::identity::pair_proof(&pin, &conn.handshake_hash);
-        conn.send_msg(&ControlMsg::PairRequest { proof })
-            .await
-            .context("페어링 요청 실패")?;
-        let res = recv_msg(&conn, Duration::from_secs(30))
-            .await
-            .context("페어링 응답 시간 초과")?;
-        match res {
-            ControlMsg::PairResult { ok, error } => {
-                if !ok {
-                    return Err(SendError::WrongPin(
-                        error.unwrap_or_else(|| "PIN이 올바르지 않습니다".into()),
-                    ));
-                }
-            }
-            other => return Err(anyhow!("페어링 중 예상치 못한 응답: {other:?}").into()),
-        }
+        send_pair_proof(&conn, &pin).await?;
         {
             let mut c = cfg.write().unwrap_or_else(|e| e.into_inner());
             c.add_paired(
@@ -453,6 +437,29 @@ pub async fn send(
     }
 }
 
+/// Prove knowledge of the receiver's (rotating) PIN for this connection.
+async fn send_pair_proof(conn: &Conn, pin: &str) -> Result<(), SendError> {
+    let proof = crate::identity::pair_proof(pin, &conn.handshake_hash);
+    conn.send_msg(&ControlMsg::PairRequest { proof })
+        .await
+        .context("PIN 인증 요청 실패")?;
+    match recv_msg(conn, Duration::from_secs(30))
+        .await
+        .context("PIN 인증 응답 시간 초과")?
+    {
+        ControlMsg::PairResult { ok, error } => {
+            if ok {
+                Ok(())
+            } else {
+                Err(SendError::WrongPin(
+                    error.unwrap_or_else(|| "PIN이 올바르지 않습니다".into()),
+                ))
+            }
+        }
+        other => Err(anyhow!("PIN 인증 중 예상치 못한 응답: {other:?}").into()),
+    }
+}
+
 pub struct ConnectRequest {
     pub addrs: Vec<SocketAddr>,
     pub expected_id: Option<String>,
@@ -474,6 +481,12 @@ pub async fn connect_peer(
     req: ConnectRequest,
     events: EventBus,
 ) -> Result<ConnectOutcome, SendError> {
+    let pin = req
+        .pin
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string);
     let Established {
         conn,
         peer,
@@ -485,11 +498,25 @@ pub async fn connect_peer(
         &req.addrs,
         req.expected_id.as_deref(),
         req.expected_pk_hex.as_deref(),
-        req.pin.as_deref(),
+        pin.as_deref(),
         false,
         &events,
     )
     .await?;
+
+    // An explicit connect always authenticates with the current PIN, even when
+    // the key is already paired. The connection state lasts for this app run.
+    if !paired_now {
+        match &pin {
+            Some(pin) => send_pair_proof(&conn, pin).await?,
+            None => {
+                return Err(SendError::PinRequired {
+                    peer: peer.name.clone(),
+                })
+            }
+        }
+    }
+
     conn.send_msg(&ControlMsg::Ping)
         .await
         .context("연결 확인 전송 실패")

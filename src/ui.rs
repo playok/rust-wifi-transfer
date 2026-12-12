@@ -1,6 +1,6 @@
 //! Native GUI (egui). Drag files/folders anywhere onto the window to send.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -133,6 +133,8 @@ pub struct App {
     runtime: RuntimeHandle,
     info: RuntimeInfo,
     peers: HashMap<String, PeerUi>,
+    /// Peers authenticated with their PIN during this app run.
+    connected: HashSet<String>,
     selected_peer: Option<String>,
     transfers: Vec<TransferUi>,
     send_queue: VecDeque<QueuedSend>,
@@ -567,6 +569,7 @@ impl App {
             runtime,
             info,
             peers: HashMap::new(),
+            connected: HashSet::new(),
             selected_peer: None,
             transfers: Vec::new(),
             send_queue: VecDeque::new(),
@@ -621,6 +624,9 @@ impl App {
                     let was_manual = self.peers.get(&p.id).map(|x| x.manual).unwrap_or(false);
                     let p_id = p.id.clone();
                     let p_online = !p.addrs.is_empty();
+                    if !p_online {
+                        self.connected.remove(&p_id);
+                    }
                     self.peers.insert(
                         p_id.clone(),
                         PeerUi {
@@ -643,6 +649,7 @@ impl App {
                     }
                 }
                 AppEvent::PeerRemove(id) => {
+                    self.connected.remove(&id);
                     if self.peers.get(&id).map(|p| p.manual).unwrap_or(false) {
                         if let Some(p) = self.peers.get_mut(&id) {
                             p.info.addrs.clear();
@@ -735,6 +742,7 @@ impl App {
                     }
                     if ok {
                         self.push_log("ok", message);
+                        self.connected.insert(peer_id.clone());
                         self.selected_peer = Some(peer_id.clone());
                         let queued = self
                             .after_connect_paths
@@ -755,6 +763,7 @@ impl App {
                     }
                 }
                 AppEvent::TransferStarted(info) => {
+                    self.connected.insert(info.peer_id.clone());
                     self.pending =
                         self.pending
                             .as_ref()
@@ -1036,17 +1045,10 @@ impl App {
             .unwrap_or(false)
     }
 
-    fn peer_paired(&self, id: &str) -> bool {
-        self.cfg
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .find_paired_by_id(id)
-            .is_some()
-    }
-
-    /// A peer stays connected once paired: PIN is only needed on the first connect.
+    /// A connection is established by a PIN-authenticated connect and lasts
+    /// for this app run only.
     fn peer_connected(&self, id: &str) -> bool {
-        self.peer_online(id) && self.peer_paired(id)
+        self.peer_online(id) && self.connected.contains(id)
     }
 
     fn connecting_peer(&self, id: &str) -> bool {
@@ -1119,12 +1121,8 @@ impl App {
         self.begin_connect(&peer_id);
     }
 
-    /// Start the PIN / pairing flow for a discovered but not yet connected peer.
+    /// Start the PIN flow for a discovered but not yet connected peer.
     fn begin_connect(&mut self, peer_id: &str) {
-        if self.peer_paired(peer_id) {
-            // Paired peers are connected as soon as they are discovered.
-            return;
-        }
         if self.connecting.is_some() || self.pin_dialog.is_some() {
             self.push_log("warn", "이미 연결을 진행 중입니다");
             return;
@@ -1477,14 +1475,8 @@ impl App {
             self.lab_msg = Some("선택한 PC가 오프라인입니다".into());
             return;
         }
-        let paired = self
-            .cfg
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .find_paired_by_id(&peer_id)
-            .is_some();
-        if !paired {
-            self.lab_msg = Some("먼저 주변 PC 목록에서 이 PC를 연결하세요 (PIN 1회).".into());
+        if !self.peer_connected(&peer_id) {
+            self.lab_msg = Some("먼저 주변 PC 목록에서 이 PC를 PIN으로 연결하세요.".into());
             return;
         }
         let busy = self.pending.is_some()
@@ -1686,20 +1678,14 @@ impl App {
             .and_then(|id| peers.iter().find(|p| &p.id == id))
             .map(|p| format!("{} ({})", p.name, p.arch))
             .unwrap_or_else(|| "PC 선택".into());
-        let paired = self
+        let connected = self
             .lab_peer_id
             .as_ref()
-            .map(|id| {
-                self.cfg
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .find_paired_by_id(id)
-                    .is_some()
-            })
+            .map(|id| self.peer_connected(id))
             .unwrap_or(false);
         let can_run = !self.lab_running
             && !busy
-            && paired
+            && connected
             && (self.lab_noise || self.lab_plain)
             && self.lab_parallels.iter().any(|v| *v)
             && self.lab_ranges.iter().any(|v| *v);
@@ -1742,9 +1728,9 @@ impl App {
                         );
                     }
                 });
-            if !paired {
+            if !connected {
                 ui.label(
-                    RichText::new("먼저 PC 연결 필요 (PIN 1회)")
+                    RichText::new("먼저 PC를 PIN으로 연결하세요")
                         .size(10.0)
                         .color(WARN),
                 );
@@ -2175,9 +2161,10 @@ impl App {
             .values()
             .map(|p| (p.info.clone(), p.manual))
             .collect();
+        let connected_ids: HashSet<String> = self.connected.clone();
         let connected_count = peers
             .iter()
-            .filter(|(p, _)| !p.addrs.is_empty() && (p.paired || paired_ids.contains(&p.id)))
+            .filter(|(p, _)| !p.addrs.is_empty() && connected_ids.contains(&p.id))
             .count();
         let time = ui.input(|i| i.time);
         let mut action: Option<Action> = None;
@@ -2296,8 +2283,7 @@ impl App {
                     for (info, manual) in sorted {
                         let online = !info.addrs.is_empty();
                         let selected = self.selected_peer.as_deref() == Some(info.id.as_str());
-                        let paired = info.paired || paired_ids.contains(&info.id);
-                        let connected = online && paired;
+                        let connected = online && connected_ids.contains(&info.id);
                         let is_connecting = self.connecting_peer(&info.id);
                         let pin_waiting = self
                             .pin_dialog
@@ -3421,9 +3407,11 @@ impl App {
                         .color(DIM),
                     );
                     ui.label(
-                        RichText::new("PIN은 이 PC를 처음 연결할 때만 필요합니다.")
-                            .size(9.5)
-                            .color(FAINT),
+                        RichText::new(
+                            "PIN은 연결할 때마다 필요합니다. 한 번 연결하면 앱을 켜 둔 동안 유지됩니다.",
+                        )
+                        .size(9.5)
+                        .color(FAINT),
                     );
                     ui.add_space(8.0);
                     let resp = ui.add(

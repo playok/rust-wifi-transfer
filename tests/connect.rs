@@ -8,9 +8,10 @@ use rust_wifi_transfer::events::EventBus;
 use rust_wifi_transfer::identity::Identity;
 use rust_wifi_transfer::server;
 
-/// The first connection pairs with the PIN; afterwards no PIN is needed.
+/// An explicit connect always authenticates with the current PIN. Pairing only
+/// pins the key; it never makes a connection without a PIN.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn connect_requires_pin_only_once() {
+async fn connect_requires_pin_every_session() {
     let dst = tempfile::tempdir().unwrap();
     let cfg_path = tempfile::NamedTempFile::new().unwrap();
     rust_wifi_transfer::config::set_config_path_override(cfg_path.path().to_path_buf());
@@ -114,8 +115,8 @@ async fn connect_requires_pin_only_once() {
         "pairing must be saved"
     );
 
-    // Second connect: no PIN, no pairing, connection still works.
-    let outcome = tokio::time::timeout(
+    // Second connect without a PIN must still be rejected.
+    let err = tokio::time::timeout(
         Duration::from_secs(20),
         client::connect_peer(
             &client_id,
@@ -126,7 +127,25 @@ async fn connect_requires_pin_only_once() {
     )
     .await
     .expect("connect timeout")
-    .expect("second connect failed");
+    .expect_err("a paired peer still needs a PIN per connection");
+    assert!(
+        matches!(err, client::SendError::PinRequired { .. }),
+        "unexpected error: {err:?}"
+    );
+
+    // With the current PIN it re-authenticates without pairing again.
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(20),
+        client::connect_peer(
+            &client_id,
+            client_cfg.clone(),
+            base(Some(handle.pin_now()), 4005),
+            events.clone(),
+        ),
+    )
+    .await
+    .expect("connect timeout")
+    .expect("authenticated connect failed");
     assert!(!outcome.paired_now);
     assert_eq!(outcome.peer.name, "CONNECT-SERVER");
 
