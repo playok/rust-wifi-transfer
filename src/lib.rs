@@ -11,6 +11,7 @@ pub mod config;
 pub mod discovery;
 pub mod events;
 pub mod fsutil;
+pub mod i18n;
 pub mod identity;
 pub mod inbox;
 pub mod manifest;

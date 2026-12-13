@@ -18,6 +18,7 @@ use crate::events::{AppEvent, EventBus, PeerInfo};
 use crate::identity::Identity;
 use crate::server::{self, ServerHandle};
 use crate::util;
+use crate::{t, tf};
 
 #[derive(Debug)]
 pub enum Command {
@@ -109,7 +110,7 @@ pub fn start(
             {
                 Ok(rt) => rt,
                 Err(e) => {
-                    events.log("error", format!("네트워크 런타임 생성 실패: {e}"));
+                    events.log("error", format!("{}: {e}", t!("네트워크 런타임 생성 실패")));
                     return;
                 }
             };
@@ -138,7 +139,10 @@ async fn net_main(
         Err(e) => {
             events.log(
                 "warn",
-                format!("탐색기 '보내기' 수신을 시작하지 못했습니다: {e:#}"),
+                format!(
+                    "{}: {e:#}",
+                    t!("탐색기 '보내기' 수신을 시작하지 못했습니다")
+                ),
             );
             None
         }
@@ -159,7 +163,7 @@ async fn net_main(
                 plain,
             } => {
                 if addrs.is_empty() {
-                    events.log("error", "상대 주소를 찾을 수 없습니다");
+                    events.log("error", t!("상대 주소를 찾을 수 없습니다"));
                     continue;
                 }
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -195,7 +199,7 @@ async fn net_main(
                             });
                         }
                         Err(SendError::Other(e)) => {
-                            events.log("error", format!("전송 실패: {e:#}"));
+                            events.log("error", format!("{}: {e:#}", t!("전송 실패")));
                             events.finished(transfer_id, false, format!("{e:#}"), None, 0);
                         }
                     }
@@ -223,7 +227,7 @@ async fn net_main(
                     events.emit(AppEvent::BenchFinished {
                         bench_id,
                         ok: false,
-                        message: "상대 주소를 찾을 수 없습니다".into(),
+                        message: t!("상대 주소를 찾을 수 없습니다").into(),
                         metrics: None,
                     });
                     continue;
@@ -252,7 +256,7 @@ async fn net_main(
                             events.emit(AppEvent::BenchFinished {
                                 bench_id,
                                 ok: true,
-                                message: "측정 완료".into(),
+                                message: t!("측정 완료").into(),
                                 metrics: Some(metrics),
                             });
                         }
@@ -302,9 +306,9 @@ async fn net_main(
                                 peer_id: event_peer_id,
                                 ok: true,
                                 message: if outcome.paired_now {
-                                    format!("{} 연결 및 페어링 완료", outcome.peer.name)
+                                    tf!("{} 연결 및 페어링 완료", outcome.peer.name)
                                 } else {
-                                    format!("{} 연결됨", outcome.peer.name)
+                                    tf!("{} 연결됨", outcome.peer.name)
                                 },
                             });
                         }
@@ -352,10 +356,10 @@ async fn net_main(
                             };
                             peer = with_pairing(peer, &cfg);
                             events.peer(&peer);
-                            events.log("info", "수동 주소로 PC를 찾았습니다");
+                            events.log("info", t!("수동 주소로 PC를 찾았습니다"));
                         }
                         Err(e) => {
-                            events.log("error", format!("수동 연결 실패: {e:#}"));
+                            events.log("error", format!("{}: {e:#}", t!("수동 연결 실패")));
                         }
                     }
                 });
@@ -438,11 +442,16 @@ async fn start_services(
         Err(e) => {
             *info.pin.write().unwrap_or_else(|e| e.into_inner()) = None;
             *info.pin_secs.write().unwrap_or_else(|e| e.into_inner()) = None;
-            *info.error.write().unwrap_or_else(|e| e.into_inner()) =
-                Some(format!("포트 {port} 수신을 시작할 수 없습니다: {e:#}"));
+            *info.error.write().unwrap_or_else(|e| e.into_inner()) = Some(format!(
+                "{} (port {port}): {e:#}",
+                t!("수신을 시작할 수 없습니다")
+            ));
             events.log(
                 "error",
-                format!("수신 서버를 시작하지 못했습니다(포트 {port}): {e:#}"),
+                format!(
+                    "{} (port {port}): {e:#}",
+                    t!("수신 서버를 시작하지 못했습니다")
+                ),
             );
             None
         }
@@ -450,7 +459,10 @@ async fn start_services(
     let discovery = match Discovery::start(identity, cfg.clone(), events.clone()) {
         Ok(d) => Some(d),
         Err(e) => {
-            events.log("warn", format!("기기 검색을 시작하지 못했습니다: {e:#}"));
+            events.log(
+                "warn",
+                format!("{}: {e:#}", t!("기기 검색을 시작하지 못했습니다")),
+            );
             None
         }
     };

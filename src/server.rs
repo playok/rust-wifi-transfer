@@ -26,6 +26,7 @@ use crate::proto::{
 };
 use crate::safe_path;
 use crate::util;
+use crate::{t, tf};
 
 pub struct ServerHandle {
     pub addr: SocketAddr,
@@ -180,7 +181,7 @@ pub async fn start(
         }
     });
     info!("수신 대기: {addr} (30초 회전 PIN)");
-    events.log("info", format!("수신 대기 중 · 포트 {addr}"));
+    events.log("info", tf!("수신 대기 중 · 포트 {}", addr));
     Ok(ServerHandle {
         addr,
         pin_watch,
@@ -284,7 +285,7 @@ async fn handle_control(
             let _ = conn
                 .send_msg(&ControlMsg::PairResult {
                     ok: false,
-                    error: Some("이 PC는 새 기기 페어링을 허용하지 않습니다".into()),
+                    error: Some(t!("이 PC는 새 기기 페어링을 허용하지 않습니다").into()),
                 })
                 .await;
             bail!("페어링 거부됨");
@@ -358,7 +359,7 @@ async fn handle_control(
                 });
                 Ok(())
             } else {
-                bail!("이미 페어링 처리가 끝난 연결입니다")
+                bail!(t!("이미 페어링 처리가 끝난 연결입니다"))
             }
         }
         ControlMsg::Cancel { reason } => bail!("송신측 취소: {reason}"),
@@ -412,7 +413,7 @@ async fn authenticate_paired(
         let _ = conn
             .send_msg(&ControlMsg::PairResult {
                 ok: false,
-                error: Some("PIN이 올바르지 않습니다".into()),
+                error: Some(t!("PIN이 올바르지 않습니다").into()),
             })
             .await;
         bail!("PIN 불일치");
@@ -447,7 +448,7 @@ async fn pair(
         let _ = conn
             .send_msg(&ControlMsg::PairResult {
                 ok: false,
-                error: Some("페어링 시도가 너무 많습니다. 잠시 후 다시 시도하세요".into()),
+                error: Some(t!("페어링 시도가 너무 많습니다. 잠시 후 다시 시도하세요").into()),
             })
             .await;
         bail!("페어링 시도 제한");
@@ -560,7 +561,7 @@ async fn receive_manifest(
         Err(_) => {
             conn.send_msg(&ControlMsg::Plan {
                 accepted: false,
-                error: Some("다른 전송이 진행 중입니다".into()),
+                error: Some(t!("다른 전송이 진행 중입니다").into()),
                 root_names: Vec::new(),
                 skip: Vec::new(),
                 parallel: 1,
@@ -608,7 +609,7 @@ async fn receive_manifest(
                 free_bytes: 0,
             })
             .await?;
-            state.events.log("error", format!("수신 준비 실패: {msg}"));
+            state.events.log("error", tf!("수신 준비 실패: {}", msg));
             return Ok(());
         }
         Err(e) => bail!("계획 생성 작업 실패: {e}"),
@@ -669,7 +670,7 @@ async fn receive_manifest(
     drop(_guard);
 
     let (ok, message) = match result {
-        Ok(()) => (true, "전송 완료".to_string()),
+        Ok(()) => (true, t!("전송 완료").to_string()),
         Err(e) => (false, format!("{e:#}")),
     };
     let elapsed = session.started.elapsed().as_millis() as u64;
@@ -677,7 +678,7 @@ async fn receive_manifest(
     if ok {
         state.events.log(
             "info",
-            format!(
+            tf!(
                 "받기 완료: {} · {} · {}",
                 device.name,
                 util::fmt_bytes(bytes),
@@ -687,7 +688,7 @@ async fn receive_manifest(
     } else {
         state
             .events
-            .log("error", format!("받기 실패: {} · {message}", device.name));
+            .log("error", tf!("받기 실패: {} · {}", device.name, message));
     }
     let _ = conn
         .send_msg(&ControlMsg::Done {
@@ -857,7 +858,7 @@ async fn run_session(
                 if session.started.elapsed() > Duration::from_secs(15)
                     && session.workers.load(Ordering::Relaxed) == 0
                 {
-                    session.fail("데이터 연결이 모두 끊겼습니다");
+                    session.fail(t!("데이터 연결이 모두 끊겼습니다"));
                     break;
                 }
                 let bytes = session.done_bytes.load(Ordering::Relaxed);
@@ -912,7 +913,7 @@ async fn run_session(
     }
     if !session.is_finished() {
         session.cleanup_failed();
-        bail!("전송이 중단되었습니다");
+        bail!(t!("전송이 중단되었습니다"));
     }
 
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -1317,11 +1318,11 @@ fn prepare_plan(
 
     let free = fsutil::free_space(download_dir);
     if free > 0 && free < total_bytes {
-        bail!(
+        bail!(tf!(
             "저장 공간이 부족합니다 (필요 {}, 남음 {})",
             util::fmt_bytes(total_bytes),
             util::fmt_bytes(free)
-        );
+        ));
     }
 
     let skip = compress_ranges(&skip_set);
@@ -1709,7 +1710,7 @@ impl Drop for RangeLease {
             && !self.session.retry_range(self.range)
         {
             self.session
-                .fail(format!("범위 재시도 한도 초과 (seq {})", self.range.seq));
+                .fail(tf!("범위 재시도 한도 초과 (seq {})", self.range.seq));
         }
     }
 }
@@ -1829,7 +1830,7 @@ async fn run_worker(conn: Arc<Conn>, session: Arc<Session>) -> Result<()> {
                             return Ok(());
                         }
                         Err(_) => {
-                            debug!("데이터 수신 시간 초과");
+                            debug!("{}", t!("데이터 수신 시간 초과"));
                             return Ok(());
                         }
                     }
@@ -1838,12 +1839,12 @@ async fn run_worker(conn: Arc<Conn>, session: Arc<Session>) -> Result<()> {
             match frame {
                 Frame::Data { seq, len } => {
                     if seq != range.seq {
-                        session.fail("데이터 순서 오류");
+                        session.fail(t!("데이터 순서 오류"));
                         return Ok(());
                     }
                     received += len as u64;
                     if received > range.len as u64 {
-                        session.fail("데이터가 예약된 범위를 초과했습니다");
+                        session.fail(t!("데이터가 예약된 범위를 초과했습니다"));
                         return Ok(());
                     }
                     let start = buf.len() - len;
@@ -1870,16 +1871,17 @@ async fn run_worker(conn: Arc<Conn>, session: Arc<Session>) -> Result<()> {
                     if ok {
                         session.complete_range(range);
                     } else if !session.retry_range(range) {
-                        session.fail(format!(
+                        session.fail(tf!(
                             "데이터 검증 실패 (offset {}, len {})",
-                            range.offset, range.len
+                            range.offset,
+                            range.len
                         ));
                     }
                     break;
                 }
                 Frame::Msg(ControlMsg::RangeFailed { seq, error }) => {
                     if seq == range.seq {
-                        session.fail(format!("송신측 읽기 실패: {error}"));
+                        session.fail(tf!("송신측 읽기 실패: {}", error));
                     }
                     return Ok(());
                 }
@@ -1888,7 +1890,7 @@ async fn run_worker(conn: Arc<Conn>, session: Arc<Session>) -> Result<()> {
                     return Ok(());
                 }
                 other => {
-                    session.fail(format!("예상치 못한 데이터 프레임: {other:?}"));
+                    session.fail(tf!("예상치 못한 데이터 프레임: {}", format!("{other:?}")));
                     return Ok(());
                 }
             }

@@ -8,15 +8,17 @@ use std::sync::Arc;
 use fs2::FileExt;
 use rust_wifi_transfer::config;
 use rust_wifi_transfer::events::EventBus;
+use rust_wifi_transfer::i18n;
 use rust_wifi_transfer::identity::Identity;
 use rust_wifi_transfer::runtime;
+use rust_wifi_transfer::t;
 
 fn main() {
     let _log_guard = init_logging();
     if let Err(e) = run() {
-        tracing::error!("시작 실패: {e:#}");
+        tracing::error!("{}: {e:#}", t!("시작 실패"));
         rfd::MessageDialog::new()
-            .set_title("Rust WiFi Transfer 시작 실패")
+            .set_title(t!("Rust WiFi Transfer 시작 실패"))
             .set_description(format!("{e:#}"))
             .set_level(rfd::MessageLevel::Error)
             .show();
@@ -39,7 +41,8 @@ fn run() -> anyhow::Result<()> {
                         rfd::MessageDialog::new()
                             .set_title("Rust WiFi Transfer")
                             .set_description(format!(
-                                "실행 중인 Rust WiFi Transfer에 파일을 전달하지 못했습니다.\n\n{e:#}"
+                                "{}\n\n{e:#}",
+                                t!("실행 중인 Rust WiFi Transfer에 파일을 전달하지 못했습니다.")
                             ))
                             .set_level(rfd::MessageLevel::Error)
                             .show();
@@ -49,15 +52,16 @@ fn run() -> anyhow::Result<()> {
             }
             rfd::MessageDialog::new()
                 .set_title("Rust WiFi Transfer")
-                .set_description(
-                    "Rust WiFi Transfer가 이미 실행 중입니다. 작업 표시줄의 창을 확인하세요.",
-                )
+                .set_description(t!(
+                    "Rust WiFi Transfer가 이미 실행 중입니다. 작업 표시줄의 창을 확인하세요."
+                ))
                 .show();
             return Ok(());
         }
     };
 
     let (cfg, cfg_path) = config::load_shared();
+    i18n::set_language(cfg.read().unwrap_or_else(|e| e.into_inner()).language);
     ensure_download_dir(&cfg);
     let identity = Identity::load_or_create(&config::config_dir())?;
     let (events, event_rx) = EventBus::new();
@@ -90,7 +94,7 @@ fn run() -> anyhow::Result<()> {
         }),
     );
     if let Err(e) = result {
-        anyhow::bail!("GUI 초기화 실패: {e}");
+        anyhow::bail!("{}: {e}", t!("GUI 초기화 실패"));
     }
     Ok(())
 }
@@ -102,7 +106,7 @@ fn ensure_download_dir(cfg: &config::SharedConfig) {
         .download_dir
         .clone();
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        tracing::warn!("받기 폴더 생성 실패 ({}): {e}", dir.display());
+        tracing::warn!("{} ({}): {e}", t!("받기 폴더 생성 실패"), dir.display());
     }
 }
 

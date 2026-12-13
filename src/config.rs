@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 
 static CONFIG_PATH_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 
+use crate::i18n::Language;
 use crate::proto::{DEFAULT_RANGE_BYTES, DEFAULT_TCP_PORT};
 use crate::util;
 
@@ -22,9 +23,9 @@ pub enum CollisionPolicy {
 impl CollisionPolicy {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Rename => "이름 바꿔 저장",
-            Self::Overwrite => "덮어쓰기",
-            Self::Skip => "건너뛰기",
+            Self::Rename => crate::i18n::t("이름 바꿔 저장"),
+            Self::Overwrite => crate::i18n::t("덮어쓰기"),
+            Self::Skip => crate::i18n::t("건너뛰기"),
         }
     }
 }
@@ -53,6 +54,8 @@ pub struct Config {
     pub transport_plain: bool,
     /// Allow peers to request plaintext data. Experimental, trusted LAN only.
     pub allow_plaintext: bool,
+    /// UI language. Korean is the default.
+    pub language: Language,
     pub paired: Vec<PairedPeer>,
     pub discovery_mdns: bool,
     pub discovery_udp: bool,
@@ -71,6 +74,7 @@ impl Default for Config {
             allow_pairing: true,
             transport_plain: false,
             allow_plaintext: false,
+            language: Language::Korean,
             paired: Vec::new(),
             discovery_mdns: true,
             discovery_udp: true,
@@ -215,6 +219,7 @@ pub fn default_download_dir() -> PathBuf {
 pub fn load_shared() -> (SharedConfig, PathBuf) {
     let path = config_path();
     let cfg = Config::load_or_default(&path);
+    crate::i18n::set_language(cfg.language);
     if let Err(e) = std::fs::create_dir_all(&cfg.download_dir) {
         tracing::warn!("받기 폴더 생성 실패: {e}");
     }

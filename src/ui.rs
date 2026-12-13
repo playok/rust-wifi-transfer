@@ -13,9 +13,11 @@ use egui::{
 
 use rust_wifi_transfer::config::{CollisionPolicy, Config, SharedConfig};
 use rust_wifi_transfer::events::{AppEvent, Direction, PeerInfo};
+use rust_wifi_transfer::i18n::{self, Language};
 use rust_wifi_transfer::identity::Identity;
 use rust_wifi_transfer::runtime::{Command, RuntimeHandle, RuntimeInfo};
 use rust_wifi_transfer::util;
+use rust_wifi_transfer::{t, tf, tfn};
 
 const BG_TOP: Color32 = Color32::from_rgb(9, 13, 22);
 const BG_BOTTOM: Color32 = Color32::from_rgb(14, 20, 32);
@@ -396,11 +398,11 @@ fn pin_chip(ui: &mut egui::Ui, pin: &str, secs: Option<f32>) {
             ui.horizontal(|ui| {
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("복사").size(10.0).color(WARN))
+                        egui::Button::new(RichText::new(t!("복사")).size(10.0).color(WARN))
                             .fill(with_alpha(WARN, 18))
                             .corner_radius(6),
                     )
-                    .on_hover_text("페어링 PIN 복사")
+                    .on_hover_text(t!("페어링 PIN 복사"))
                     .clicked()
                 {
                     ui.ctx().copy_text(pin.to_string());
@@ -415,7 +417,7 @@ fn pin_chip(ui: &mut egui::Ui, pin: &str, secs: Option<f32>) {
                 ui.label(RichText::new("PIN").size(9.5).color(DIM));
                 if let Some(s) = secs {
                     ui.label(
-                        RichText::new(format!("{}초 후 갱신", s.ceil() as u32))
+                        RichText::new(tf!("{}초 후 갱신", s.ceil() as u32))
                             .size(8.5)
                             .color(FAINT),
                     );
@@ -533,14 +535,14 @@ fn scanning_state(ui: &mut egui::Ui, time: f64) {
     p.text(
         pos2(c.x, rect.top() + 84.0),
         Align2::CENTER_CENTER,
-        "주변 PC를 찾는 중",
+        t!("주변 PC를 찾는 중"),
         FontId::proportional(12.5),
         DIM,
     );
     p.text(
         pos2(c.x, rect.top() + 101.0),
         Align2::CENTER_CENTER,
-        "상대 PC에서 앱을 실행하세요",
+        t!("상대 PC에서 앱을 실행하세요"),
         FontId::proportional(10.0),
         FAINT,
     );
@@ -561,6 +563,7 @@ impl App {
         install_fonts(&cc.egui_ctx);
         apply_style(&cc.egui_ctx);
         let draft = cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
+        i18n::set_language(draft.language);
         Self {
             identity,
             cfg,
@@ -691,7 +694,7 @@ impl App {
                 AppEvent::PeerConnected { peer_id, peer_name } => {
                     // The other side authenticated with our PIN.
                     self.connected.insert(peer_id);
-                    self.push_log("ok", format!("{peer_name} 연결됨"));
+                    self.push_log("ok", tfn!("{peer_name} 연결됨", peer_name = peer_name));
                 }
                 AppEvent::ConnectPinRequired {
                     connect_id,
@@ -759,7 +762,7 @@ impl App {
                             self.enqueue_send(peer_id, paths, None);
                         }
                     } else {
-                        self.push_log("error", format!("연결 실패: {message}"));
+                        self.push_log("error", tfn!("연결 실패: {message}", message = message));
                         if let Some(d) = &mut self.pin_dialog {
                             if d.kind == PinKind::Connect && d.id == connect_id {
                                 d.error = Some(message);
@@ -888,7 +891,7 @@ impl App {
                     if !paths.is_empty() {
                         self.push_log(
                             "info",
-                            format!("탐색기 '보내기'에서 {}개 항목을 받았습니다", paths.len()),
+                            tf!("탐색기 '보내기'에서 {}개 항목을 받았습니다", paths.len()),
                         );
                         // Same routing as drag & drop: the selected/only peer
                         // enqueues, otherwise the chooser opens/merges.
@@ -1036,10 +1039,7 @@ impl App {
         if dropped.is_empty() {
             return;
         }
-        self.push_log(
-            "info",
-            format!("{}개 항목을 끌어다 놓았습니다", dropped.len()),
-        );
+        self.push_log("info", tf!("{}개 항목을 끌어다 놓았습니다", dropped.len()));
         self.begin_send(dropped);
     }
 
@@ -1106,7 +1106,7 @@ impl App {
         if online.is_empty() {
             self.push_log(
                 "warn",
-                "검색된 PC가 없습니다. 아래 'IP로 연결'로 상대 PC를 추가하세요.",
+                t!("검색된 PC가 없습니다. 아래 'IP로 연결'로 상대 PC를 추가하세요."),
             );
         }
     }
@@ -1129,15 +1129,15 @@ impl App {
     /// Start the PIN flow for a discovered but not yet connected peer.
     fn begin_connect(&mut self, peer_id: &str) {
         if self.connecting.is_some() || self.pin_dialog.is_some() {
-            self.push_log("warn", "이미 연결을 진행 중입니다");
+            self.push_log("warn", t!("이미 연결을 진행 중입니다"));
             return;
         }
         let Some(peer) = self.peers.get(peer_id) else {
-            self.push_log("error", "선택한 PC를 찾을 수 없습니다");
+            self.push_log("error", t!("선택한 PC를 찾을 수 없습니다"));
             return;
         };
         if peer.info.addrs.is_empty() {
-            self.push_log("warn", "상대 PC가 오프라인입니다");
+            self.push_log("warn", t!("상대 PC가 오프라인입니다"));
             return;
         }
         let id = util::random_u64();
@@ -1154,11 +1154,11 @@ impl App {
 
     fn start_connect(&mut self, peer_id: String, pin: Option<String>) {
         let Some(peer) = self.peers.get(&peer_id).map(|p| p.info.clone()) else {
-            self.push_log("error", "선택한 PC를 찾을 수 없습니다");
+            self.push_log("error", t!("선택한 PC를 찾을 수 없습니다"));
             return;
         };
         if peer.addrs.is_empty() {
-            self.push_log("error", "상대 PC가 오프라인입니다");
+            self.push_log("error", t!("상대 PC가 오프라인입니다"));
             return;
         }
         let pk = self
@@ -1189,10 +1189,10 @@ impl App {
             connect_id,
         });
         if sent {
-            self.push_log("info", format!("{} 연결 중…", peer.name));
+            self.push_log("info", tf!("{} 연결 중…", peer.name));
         } else {
             self.connecting = None;
-            self.push_log("error", "네트워크 런타임이 종료되었습니다");
+            self.push_log("error", t!("네트워크 런타임이 종료되었습니다"));
         }
     }
 
@@ -1215,7 +1215,10 @@ impl App {
             paths,
             pin,
         });
-        self.push_log("info", format!("{peer_name} 전송 대기열에 추가"));
+        self.push_log(
+            "info",
+            tfn!("{peer_name} 전송 대기열에 추가", peer_name = peer_name),
+        );
         self.pump_queue();
     }
 
@@ -1239,14 +1242,14 @@ impl App {
             if !online {
                 self.push_log(
                     "warn",
-                    format!("{}가 오프라인이라 대기열에서 제외했습니다", job.peer_name),
+                    tf!("{}가 오프라인이라 대기열에서 제외했습니다", job.peer_name),
                 );
                 continue;
             }
             if !self.peer_connected(&job.peer_id) {
                 self.push_log(
                     "warn",
-                    format!("{}가 연결되지 않아 대기열에서 제외했습니다", job.peer_name),
+                    tf!("{}가 연결되지 않아 대기열에서 제외했습니다", job.peer_name),
                 );
                 continue;
             }
@@ -1268,12 +1271,12 @@ impl App {
         let peer = match self.peers.get(&peer_id) {
             Some(p) => p.info.clone(),
             None => {
-                self.push_log("error", "선택한 PC를 찾을 수 없습니다");
+                self.push_log("error", t!("선택한 PC를 찾을 수 없습니다"));
                 return false;
             }
         };
         if peer.addrs.is_empty() {
-            self.push_log("error", "상대 PC 주소가 없습니다. 다시 검색해 주세요");
+            self.push_log("error", t!("상대 PC 주소가 없습니다. 다시 검색해 주세요"));
             return false;
         }
         let (pk, plain) = {
@@ -1301,18 +1304,18 @@ impl App {
             plain,
         });
         if ok {
-            self.push_log("info", format!("{}에 연결 중…", peer.name));
+            self.push_log("info", tf!("{}에 연결 중…", peer.name));
             true
         } else {
             self.pending = None;
-            self.push_log("error", "네트워크 런타임이 종료되었습니다");
+            self.push_log("error", t!("네트워크 런타임이 종료되었습니다"));
             false
         }
     }
 
     fn pick_files_and_begin(&mut self) {
         if let Some(files) = rfd::FileDialog::new()
-            .set_title("전송할 파일 선택")
+            .set_title(t!("전송할 파일 선택"))
             .pick_files()
         {
             if !files.is_empty() {
@@ -1323,7 +1326,7 @@ impl App {
 
     fn pick_folder_and_begin(&mut self) {
         if let Some(dir) = rfd::FileDialog::new()
-            .set_title("전송할 폴더 선택")
+            .set_title(t!("전송할 폴더 선택"))
             .pick_folder()
         {
             self.begin_send(vec![dir]);
@@ -1355,9 +1358,9 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new(if hovered {
-                                "놓으면 바로 전송됩니다"
+                                t!("놓으면 바로 전송됩니다")
                             } else {
-                                "파일을 끌어다 놓으세요"
+                                t!("파일을 끌어다 놓으세요")
                             })
                             .size(13.5)
                             .strong()
@@ -1370,21 +1373,23 @@ impl App {
                         match selected {
                             Some(p) if !p.addrs.is_empty() && selected_connected => {
                                 ui.label(
-                                    RichText::new(format!("받는 PC · {}", p.name))
+                                    RichText::new(tf!("받는 PC · {}", p.name))
                                         .size(9.5)
                                         .color(ACCENT),
                                 );
                             }
                             Some(p) if !p.addrs.is_empty() => {
                                 ui.label(
-                                    RichText::new(format!("{} · 연결 필요 (PIN 1회)", p.name))
+                                    RichText::new(tf!("{} · 연결 필요 (PIN 1회)", p.name))
                                         .size(9.5)
                                         .color(WARN),
                                 );
                             }
                             _ => {
                                 ui.label(
-                                    RichText::new("받는 PC를 선택하세요").size(9.5).color(WARN),
+                                    RichText::new(t!("받는 PC를 선택하세요"))
+                                        .size(9.5)
+                                        .color(WARN),
                                 );
                             }
                         }
@@ -1393,7 +1398,7 @@ impl App {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("폴더 선택").size(10.5).color(TEXT),
+                                    RichText::new(t!("폴더 선택")).size(10.5).color(TEXT),
                                 )
                                 .fill(with_alpha(CARD_HI, 230))
                                 .stroke(Stroke::new(1.0, with_alpha(LINE, 190)))
@@ -1406,7 +1411,7 @@ impl App {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("파일 선택")
+                                    RichText::new(t!("파일 선택"))
                                         .size(10.5)
                                         .strong()
                                         .color(Color32::WHITE),
@@ -1422,7 +1427,7 @@ impl App {
                             ui.add_space(4.0);
                             ui.add(egui::Spinner::new().size(13.0).color(ACCENT));
                             ui.label(
-                                RichText::new(format!("{} 준비 중", p.peer_name))
+                                RichText::new(tf!("{} 준비 중", p.peer_name))
                                     .size(9.0)
                                     .color(ACCENT),
                             );
@@ -1467,7 +1472,7 @@ impl App {
         let peer_id = match self.lab_peer_id.clone() {
             Some(id) => id,
             None => {
-                self.lab_msg = Some("측정할 PC를 선택하세요".into());
+                self.lab_msg = Some(t!("측정할 PC를 선택하세요").into());
                 return;
             }
         };
@@ -1477,18 +1482,18 @@ impl App {
             .map(|p| !p.info.addrs.is_empty())
             .unwrap_or(false);
         if !online {
-            self.lab_msg = Some("선택한 PC가 오프라인입니다".into());
+            self.lab_msg = Some(t!("선택한 PC가 오프라인입니다").into());
             return;
         }
         if !self.peer_connected(&peer_id) {
-            self.lab_msg = Some("먼저 주변 PC 목록에서 이 PC를 PIN으로 연결하세요.".into());
+            self.lab_msg = Some(t!("먼저 주변 PC 목록에서 이 PC를 PIN으로 연결하세요.").into());
             return;
         }
         let busy = self.pending.is_some()
             || self.transfers.iter().any(|t| !t.done)
             || !self.send_queue.is_empty();
         if busy {
-            self.lab_msg = Some("전송 또는 대기열이 끝난 뒤 측정할 수 있습니다".into());
+            self.lab_msg = Some(t!("전송 또는 대기열이 끝난 뒤 측정할 수 있습니다").into());
             return;
         }
         let mut parallels = Vec::new();
@@ -1511,12 +1516,12 @@ impl App {
             modes.push(true);
         }
         if modes.is_empty() || parallels.is_empty() || ranges.is_empty() {
-            self.lab_msg = Some("방식·연결 수·범위를 하나 이상 선택하세요".into());
+            self.lab_msg = Some(t!("방식·연결 수·범위를 하나 이상 선택하세요").into());
             return;
         }
         let runs = modes.len() * parallels.len() * ranges.len();
         if runs > 40 {
-            self.lab_msg = Some("한 번에 최대 40개 조합까지 측정할 수 있습니다".into());
+            self.lab_msg = Some(t!("한 번에 최대 40개 조합까지 측정할 수 있습니다").into());
             return;
         }
         let mut jobs = VecDeque::new();
@@ -1549,12 +1554,12 @@ impl App {
             let Some(job) = self.lab_runs.pop_front() else {
                 self.lab_running = false;
                 self.lab_current = None;
-                self.lab_msg = Some("측정 완료".into());
+                self.lab_msg = Some(t!("측정 완료").into());
                 return;
             };
             let Some(peer_id) = self.lab_peer_id.clone() else {
                 self.lab_running = false;
-                self.lab_msg = Some("측정할 PC가 없습니다".into());
+                self.lab_msg = Some(t!("측정할 PC가 없습니다").into());
                 return;
             };
             let peer = match self.peers.get(&peer_id) {
@@ -1567,7 +1572,7 @@ impl App {
                         elapsed_ms: 0,
                         throughput_bps: 0.0,
                         ok: false,
-                        message: "상대 PC가 오프라인입니다".into(),
+                        message: t!("상대 PC가 오프라인입니다").into(),
                     });
                     continue;
                 }
@@ -1610,7 +1615,7 @@ impl App {
                 elapsed_ms: 0,
                 throughput_bps: 0.0,
                 ok: false,
-                message: "네트워크 런타임이 종료되었습니다".into(),
+                message: t!("네트워크 런타임이 종료되었습니다").into(),
             });
         }
     }
@@ -1622,7 +1627,7 @@ impl App {
         self.lab_runs.clear();
         self.lab_running = false;
         self.lab_current = None;
-        self.lab_msg = Some("측정을 취소했습니다".into());
+        self.lab_msg = Some(t!("측정을 취소했습니다").into());
     }
 
     fn apply_lab_result(&mut self, index: usize) {
@@ -1645,13 +1650,13 @@ impl App {
         self.draft.transport_plain = plain;
         self.draft.parallel_conns = parallel;
         self.draft.range_mb = range_mb;
-        self.lab_msg = Some(format!(
+        self.lab_msg = Some(tf!(
             "적용: {} · {} 연결 · {} MiB",
             if plain { "TCP plain" } else { "TCP+Noise" },
             parallel,
             range_mb
         ));
-        self.push_log("ok", "벤치마크 결과를 전송 설정에 적용했습니다");
+        self.push_log("ok", t!("벤치마크 결과를 전송 설정에 적용했습니다"));
     }
 
     fn lab_view(&mut self, ui: &mut egui::Ui) {
@@ -1682,7 +1687,7 @@ impl App {
             .as_ref()
             .and_then(|id| peers.iter().find(|p| &p.id == id))
             .map(|p| format!("{} ({})", p.name, p.arch))
-            .unwrap_or_else(|| "PC 선택".into());
+            .unwrap_or_else(|| t!("PC 선택").into());
         let connected = self
             .lab_peer_id
             .as_ref()
@@ -1698,7 +1703,7 @@ impl App {
         ui.horizontal(|ui| {
             if ui
                 .add(
-                    egui::Button::new(RichText::new("← 전송으로").size(10.5).color(DIM))
+                    egui::Button::new(RichText::new(t!("← 전송으로")).size(10.5).color(DIM))
                         .fill(with_alpha(CARD, 180))
                         .stroke(Stroke::new(1.0, with_alpha(LINE, 160)))
                         .corner_radius(8),
@@ -1708,11 +1713,13 @@ impl App {
                 back = true;
             }
             ui.add_space(4.0);
-            ui.label(RichText::new("전송 랩").size(20.0).strong().color(TEXT));
+            ui.label(RichText::new(t!("전송 랩")).size(20.0).strong().color(TEXT));
             ui.label(
-                RichText::new("상대 PC와 실제 전송 경로를 측정합니다 · 파일은 저장되지 않습니다")
-                    .size(10.0)
-                    .color(DIM),
+                RichText::new(t!(
+                    "상대 PC와 실제 전송 경로를 측정합니다 · 파일은 저장되지 않습니다"
+                ))
+                .size(10.0)
+                .color(DIM),
             );
         });
         ui.add_space(4.0);
@@ -1720,7 +1727,7 @@ impl App {
         ui.add_space(4.0);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("대상 PC").size(11.0).color(DIM));
+            ui.label(RichText::new(t!("대상 PC")).size(11.0).color(DIM));
             egui::ComboBox::from_id_salt("lab_peer")
                 .selected_text(selected_name)
                 .width(260.0)
@@ -1735,14 +1742,14 @@ impl App {
                 });
             if !connected {
                 ui.label(
-                    RichText::new("먼저 PC를 PIN으로 연결하세요")
+                    RichText::new(t!("먼저 PC를 PIN으로 연결하세요"))
                         .size(10.0)
                         .color(WARN),
                 );
             }
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new("테스트 크기").size(11.0).color(DIM));
+            ui.label(RichText::new(t!("테스트 크기")).size(11.0).color(DIM));
             egui::ComboBox::from_id_salt("lab_size")
                 .selected_text(format!("{} MB", self.lab_size_mb))
                 .show_ui(ui, |ui| {
@@ -1753,27 +1760,27 @@ impl App {
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("방식").size(11.0).color(DIM));
+            ui.label(RichText::new(t!("방식")).size(11.0).color(DIM));
             ui.checkbox(&mut self.lab_noise, "TCP + Noise");
-            ui.checkbox(&mut self.lab_plain, "TCP plain (실험)");
+            ui.checkbox(&mut self.lab_plain, t!("TCP plain (실험)"));
         });
         if self.lab_plain {
             ui.label(
-                RichText::new(
-                    "평문 측정은 상대 PC 설정의 '평문 데이터 허용'이 켜져 있어야 합니다.",
-                )
+                RichText::new(t!(
+                    "평문 측정은 상대 PC 설정의 '평문 데이터 허용'이 켜져 있어야 합니다."
+                ))
                 .size(9.5)
                 .color(WARN),
             );
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("연결 수").size(11.0).color(DIM));
+            ui.label(RichText::new(t!("연결 수")).size(11.0).color(DIM));
             for (i, label) in ["1", "2", "4", "8", "16"].iter().enumerate() {
                 ui.checkbox(&mut self.lab_parallels[i], *label);
             }
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new("범위").size(11.0).color(DIM));
+            ui.label(RichText::new(t!("범위")).size(11.0).color(DIM));
             for (i, label) in ["1 MiB", "4 MiB", "8 MiB", "16 MiB"].iter().enumerate() {
                 ui.checkbox(&mut self.lab_ranges[i], *label);
             }
@@ -1784,7 +1791,7 @@ impl App {
                 .add_enabled(
                     can_run,
                     egui::Button::new(
-                        RichText::new("측정 시작")
+                        RichText::new(t!("측정 시작"))
                             .size(11.5)
                             .strong()
                             .color(if can_run { Color32::WHITE } else { DIM }),
@@ -1796,12 +1803,12 @@ impl App {
             {
                 do_start = true;
             }
-            if self.lab_running && ui.button("취소").clicked() {
+            if self.lab_running && ui.button(t!("취소")).clicked() {
                 do_cancel = true;
             }
             if busy {
                 ui.label(
-                    RichText::new("전송/대기열 완료 후 측정 가능")
+                    RichText::new(t!("전송/대기열 완료 후 측정 가능"))
                         .size(9.5)
                         .color(WARN),
                 );
@@ -1822,7 +1829,7 @@ impl App {
                     .desired_width(ui.available_width())
                     .fill(if c.plain { WARN } else { ACCENT })
                     .corner_radius(5)
-                    .text(format!(
+                    .text(tf!(
                         "{} · {} 연결 · {} MiB",
                         if c.plain { "TCP plain" } else { "TCP+Noise" },
                         c.parallel,
@@ -1868,13 +1875,13 @@ impl App {
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("결과").size(10.0).strong().color(DIM));
+                        ui.label(RichText::new(t!("결과")).size(10.0).strong().color(DIM));
                         ui.label(
-                            RichText::new(format!(
+                            RichText::new(tf!(
                                 "{}개{}",
                                 self.lab_results.len(),
                                 if !show_all && self.lab_results.len() > 6 {
-                                    " · 상위 6개"
+                                    t!(" · 상위 6개")
                                 } else {
                                     ""
                                 }
@@ -1886,9 +1893,9 @@ impl App {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui
                                     .small_button(if show_all {
-                                        "상위만"
+                                        t!("상위만")
                                     } else {
-                                        "전체 보기"
+                                        t!("전체 보기")
                                     })
                                     .clicked()
                                 {
@@ -1907,11 +1914,11 @@ impl App {
                                 .striped(true)
                                 .spacing([10.0, 4.0])
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new("방식").size(9.0).color(DIM));
-                                    ui.label(RichText::new("연결").size(9.0).color(DIM));
-                                    ui.label(RichText::new("범위").size(9.0).color(DIM));
-                                    ui.label(RichText::new("처리량").size(9.0).color(DIM));
-                                    ui.label(RichText::new("시간").size(9.0).color(DIM));
+                                    ui.label(RichText::new(t!("방식")).size(9.0).color(DIM));
+                                    ui.label(RichText::new(t!("연결")).size(9.0).color(DIM));
+                                    ui.label(RichText::new(t!("범위")).size(9.0).color(DIM));
+                                    ui.label(RichText::new(t!("처리량")).size(9.0).color(DIM));
+                                    ui.label(RichText::new(t!("시간")).size(9.0).color(DIM));
                                     ui.label("");
                                     ui.end_row();
                                     for &(i, r) in order.iter().take(limit) {
@@ -1948,8 +1955,10 @@ impl App {
                                                     .color(ACCENT),
                                             );
                                         } else {
-                                            ui.label(RichText::new("실패").size(9.5).color(ERR))
-                                                .on_hover_text(&r.message);
+                                            ui.label(
+                                                RichText::new(t!("실패")).size(9.5).color(ERR),
+                                            )
+                                            .on_hover_text(&r.message);
                                         }
                                         let time = if r.elapsed_ms < 1000 {
                                             format!("{} ms", r.elapsed_ms)
@@ -1958,7 +1967,7 @@ impl App {
                                         };
                                         ui.label(RichText::new(time).size(9.5).color(DIM));
                                         if r.ok {
-                                            if ui.small_button("적용").clicked() {
+                                            if ui.small_button(t!("적용")).clicked() {
                                                 apply_index = Some(i);
                                             }
                                         } else {
@@ -1970,7 +1979,7 @@ impl App {
                         });
                 });
             self.lab_show_all = show_all;
-            if ui.button("가장 빠른 안전 설정 적용").clicked() {
+            if ui.button(t!("가장 빠른 안전 설정 적용")).clicked() {
                 apply_fastest = true;
             }
         }
@@ -1999,7 +2008,7 @@ impl App {
             if let Some(i) = best {
                 self.apply_lab_result(i);
             } else {
-                self.lab_msg = Some("적용할 안전한 측정 결과가 없습니다".into());
+                self.lab_msg = Some(t!("적용할 안전한 측정 결과가 없습니다").into());
             }
         }
         if back {
@@ -2077,16 +2086,16 @@ impl App {
                     pill(
                         ui,
                         if plain_mode {
-                            "평문 실험"
+                            t!("평문 실험")
                         } else {
-                            "암호화 P2P"
+                            t!("암호화 P2P")
                         },
                         if plain_mode { WARN } else { OK },
                     );
                 });
                 ui.add_space(1.0);
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(tf!(
                         "{}  ·  {}  ·  지문 {}",
                         my_name,
                         util::arch_label(),
@@ -2100,12 +2109,12 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("설정").size(12.0).color(TEXT))
+                        egui::Button::new(RichText::new(t!("설정")).size(12.0).color(TEXT))
                             .fill(with_alpha(CARD, 210))
                             .stroke(Stroke::new(1.0, with_alpha(LINE, 190)))
                             .corner_radius(10),
                     )
-                    .on_hover_text("설정")
+                    .on_hover_text(t!("설정"))
                     .clicked()
                 {
                     self.draft = self.cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -2121,18 +2130,15 @@ impl App {
                     ui.add_space(8.0);
                 }
                 let (status_text, status_color) = if pin.is_some() {
-                    (
-                        format!("수신 중  :{}", addr.map(|a| a.port()).unwrap_or(0)),
-                        OK,
-                    )
+                    (tf!("수신 중  :{}", addr.map(|a| a.port()).unwrap_or(0)), OK)
                 } else if err.is_some() {
-                    ("수신 오류".to_string(), ERR)
+                    (t!("수신 오류").to_string(), ERR)
                 } else {
-                    ("수신 시작 중…".to_string(), WARN)
+                    (t!("수신 시작 중…").to_string(), WARN)
                 };
                 status_pill(ui, &status_text, status_color);
                 if let Some(e) = err {
-                    ui.label(RichText::new("오류").size(11.0).color(ERR))
+                    ui.label(RichText::new(t!("오류")).size(11.0).color(ERR))
                         .on_hover_text(e);
                 }
             });
@@ -2195,14 +2201,10 @@ impl App {
                                     ui.label(
                                         RichText::new(&my_name).size(14.5).strong().color(TEXT),
                                     );
-                                    pill(ui, "이 PC", ACCENT);
+                                    pill(ui, t!("이 PC"), ACCENT);
                                 });
                                 ui.label(
-                                    RichText::new(format!(
-                                        "{}  ·  수신 포트 {}",
-                                        util::arch_label(),
-                                        port.map(|p| p.to_string()).unwrap_or_else(|| "—".into())
-                                    ))
+                                    RichText::new(tf!("{}  ·  수신 포트 {}", util::arch_label(), port.map(|p| p.to_string()).unwrap_or_else(|| "—".into())))
                                     .size(10.0)
                                     .color(DIM),
                                 );
@@ -2215,7 +2217,7 @@ impl App {
                             .inner_margin(Margin::symmetric(9, 6))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("받기 폴더").size(9.5).color(DIM));
+                                    ui.label(RichText::new(t!("받기 폴더")).size(9.5).color(DIM));
                                     let shown = download_dir
                                         .file_name()
                                         .map(|n| n.to_string_lossy().to_string())
@@ -2231,7 +2233,7 @@ impl App {
                                         if ui
                                             .add(
                                                 egui::Button::new(
-                                                    RichText::new("열기").size(9.5).color(ACCENT),
+                                                    RichText::new(t!("열기")).size(9.5).color(ACCENT),
                                                 )
                                                 .fill(with_alpha(ACCENT, 20))
                                                 .corner_radius(6),
@@ -2245,7 +2247,7 @@ impl App {
                             });
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(format!("지문 {fingerprint}"))
+                            RichText::new(tfn!("지문 {fingerprint}", fingerprint = fingerprint))
                                 .size(9.0)
                                 .color(FAINT),
                         );
@@ -2253,7 +2255,7 @@ impl App {
 
                 ui.add_space(18.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("주변 PC").size(13.0).strong().color(TEXT));
+                    ui.label(RichText::new(t!("주변 PC")).size(13.0).strong().color(TEXT));
                     let (dot, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
                     ui.painter().circle_filled(
                         dot.center(),
@@ -2261,13 +2263,13 @@ impl App {
                         if peers.is_empty() { WARN } else { OK },
                     );
                     ui.label(
-                        RichText::new(format!("{}대", peers.len()))
+                        RichText::new(tf!("{}대", peers.len()))
                             .size(10.0)
                             .color(DIM),
                     );
                     if connected_count > 0 {
                         ui.label(
-                            RichText::new(format!("· 연결 {connected_count}"))
+                            RichText::new(tfn!("· 연결 {connected_count}", connected_count = connected_count))
                                 .size(9.5)
                                 .color(OK),
                         );
@@ -2336,7 +2338,7 @@ impl App {
                                                 RichText::new(&info.arch).size(9.0).color(DIM),
                                             );
                                             if manual {
-                                                pill(ui, "수동", FAINT);
+                                                pill(ui, t!("수동"), FAINT);
                                             }
                                         });
                                         ui.horizontal(|ui| {
@@ -2353,7 +2355,7 @@ impl App {
                                                 .addrs
                                                 .first()
                                                 .map(|a| a.to_string())
-                                                .unwrap_or_else(|| "오프라인".into());
+                                                .unwrap_or_else(|| t!("오프라인").into());
                                             ui.add(
                                                 egui::Label::new(
                                                     RichText::new(addr).size(9.8).color(DIM),
@@ -2364,26 +2366,26 @@ impl App {
                                     });
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         let (label, color) = if !online {
-                                            ("● 오프라인", FAINT)
+                                            (t!("● 오프라인"), FAINT)
                                         } else if is_connecting {
-                                            ("● 연결 중", ACCENT)
+                                            (t!("● 연결 중"), ACCENT)
                                         } else if pin_waiting {
-                                            ("● PIN 입력", ACCENT)
+                                            (t!("● PIN 입력"), ACCENT)
                                         } else if connected {
                                             (
                                                 if selected {
-                                                    "● 선택 · 연결됨"
+                                                    t!("● 선택 · 연결됨")
                                                 } else {
-                                                    "● 연결됨"
+                                                    t!("● 연결됨")
                                                 },
                                                 OK,
                                             )
                                         } else {
                                             (
                                                 if selected {
-                                                    "● 선택 · 미연결"
+                                                    t!("● 선택 · 미연결")
                                                 } else {
-                                                    "● 미연결"
+                                                    t!("● 미연결")
                                                 },
                                                 WARN,
                                             )
@@ -2414,7 +2416,7 @@ impl App {
                                             ui.painter().text(
                                                 rect.center(),
                                                 Align2::CENTER_CENTER,
-                                                "연결",
+                                                t!("연결"),
                                                 FontId::proportional(10.5),
                                                 Color32::WHITE,
                                             );
@@ -2423,7 +2425,7 @@ impl App {
                                                     egui::CursorIcon::PointingHand,
                                                 );
                                                 chip.on_hover_text(
-                                                    "PIN을 한 번만 입력하면 이후에는 자동으로 연결됩니다",
+                                                    t!("PIN을 한 번만 입력하면 이후에는 자동으로 연결됩니다"),
                                                 );
                                             }
                                         }
@@ -2432,7 +2434,7 @@ impl App {
                                 if let Some(fp) = &info.fingerprint {
                                     ui.add_space(2.0);
                                     ui.label(
-                                        RichText::new(format!("지문 {fp}")).size(8.8).color(FAINT),
+                                        RichText::new(tfn!("지문 {fp}", fp = fp)).size(8.8).color(FAINT),
                                     );
                                 }
                             });
@@ -2468,7 +2470,7 @@ impl App {
                         if !self.manual_open {
                             let resp = ui.add(
                                 egui::Button::new(
-                                    RichText::new("＋  IP로 직접 연결").size(11.5).color(DIM),
+                                    RichText::new(t!("＋  IP로 직접 연결")).size(11.5).color(DIM),
                                 )
                                 .frame(false)
                                 .min_size(vec2(ui.available_width(), 24.0)),
@@ -2490,7 +2492,7 @@ impl App {
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new("연결").size(10.5).color(Color32::WHITE),
+                                            RichText::new(t!("연결")).size(10.5).color(Color32::WHITE),
                                         )
                                         .fill(ACCENT)
                                         .corner_radius(7),
@@ -2503,7 +2505,7 @@ impl App {
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new("취소").size(10.5).color(DIM),
+                                            RichText::new(t!("취소")).size(10.5).color(DIM),
                                         )
                                         .fill(Color32::TRANSPARENT)
                                         .corner_radius(7),
@@ -2514,7 +2516,7 @@ impl App {
                                 }
                             });
                             ui.label(
-                                RichText::new("예: 192.168.0.20 (기본 포트 사용)")
+                                RichText::new(t!("예: 192.168.0.20 (기본 포트 사용)"))
                                     .size(9.0)
                                     .color(FAINT),
                             );
@@ -2532,7 +2534,7 @@ impl App {
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("전송 랩 · 방식 벤치마크")
+                            RichText::new(t!("전송 랩 · 방식 벤치마크"))
                                 .size(10.5)
                                 .color(ACCENT),
                         )
@@ -2541,14 +2543,14 @@ impl App {
                         .corner_radius(9)
                         .min_size(vec2(ui.available_width(), 30.0)),
                     )
-                    .on_hover_text("TCP+Noise / TCP plain 전송 속도를 상대 PC와 측정합니다")
+                    .on_hover_text(t!("TCP+Noise / TCP plain 전송 속도를 상대 PC와 측정합니다"))
                     .clicked()
                 {
                     self.open_lab();
                 }
                 ui.add_space(10.0);
                 ui.label(
-                    RichText::new("파일/폴더를 창에 끌어다 놓으면 선택한 PC로 바로 전송합니다.")
+                    RichText::new(t!("파일/폴더를 창에 끌어다 놓으면 선택한 PC로 바로 전송합니다."))
                         .size(9.5)
                         .color(FAINT),
                 );
@@ -2561,21 +2563,21 @@ impl App {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             pill(ui, "TIP", ACCENT);
-                            ui.label(RichText::new("빠른 연결").size(10.0).color(DIM));
+                            ui.label(RichText::new(t!("빠른 연결")).size(10.0).color(DIM));
                         });
                         ui.add_space(2.0);
                         ui.label(
-                            RichText::new("· 같은 네트워크에서 자동 검색")
+                            RichText::new(t!("· 같은 네트워크에서 자동 검색"))
                                 .size(9.0)
                                 .color(FAINT),
                         );
                         ui.label(
-                            RichText::new("· 안 되면 IP로 직접 연결")
+                            RichText::new(t!("· 안 되면 IP로 직접 연결"))
                                 .size(9.0)
                                 .color(FAINT),
                         );
                         ui.label(
-                            RichText::new("· '보내기' 메뉴는 필요할 때만 추가")
+                            RichText::new(t!("· '보내기' 메뉴는 필요할 때만 추가"))
                                 .size(9.0)
                                 .color(FAINT),
                         );
@@ -2603,13 +2605,13 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("탐색기 '보내기'")
+                            RichText::new(t!("탐색기 '보내기'"))
                                 .size(11.5)
                                 .strong()
                                 .color(TEXT),
                         );
                         ui.label(
-                            RichText::new("파일 우클릭 → 보내기")
+                            RichText::new(t!("파일 우클릭 → 보내기"))
                                 .size(9.0)
                                 .color(FAINT),
                         );
@@ -2617,9 +2619,9 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let installed = rust_wifi_transfer::sendto::is_installed();
                         let (label, fill, color) = if installed {
-                            ("제거", with_alpha(CARD_HI, 200), TEXT)
+                            (t!("제거"), with_alpha(CARD_HI, 200), TEXT)
                         } else {
-                            ("추가", ACCENT, Color32::WHITE)
+                            (t!("추가"), ACCENT, Color32::WHITE)
                         };
                         if ui
                             .add(
@@ -2630,7 +2632,7 @@ impl App {
                                 .corner_radius(7),
                             )
                             .on_hover_text(
-                                "파일/폴더 우클릭 → 보내기 → Rust WiFi Transfer (Windows 11은 '추가 옵션 보기')",
+                                t!("파일/폴더 우클릭 → 보내기 → Rust WiFi Transfer (Windows 11은 '추가 옵션 보기')"),
                             )
                             .clicked()
                         {
@@ -2642,9 +2644,9 @@ impl App {
                             match result {
                                 Ok(()) => {
                                     let msg = if installed {
-                                        "'보내기' 메뉴에서 제거했습니다".to_string()
+                                        t!("'보내기' 메뉴에서 제거했습니다").to_string()
                                     } else {
-                                        "'보내기' 메뉴에 추가했습니다. 전송 후 '제거'로 정리할 수 있습니다."
+                                        t!("'보내기' 메뉴에 추가했습니다. 전송 후 '제거'로 정리할 수 있습니다.")
                                             .to_string()
                                     };
                                     self.push_log("ok", &msg);
@@ -2668,7 +2670,7 @@ impl App {
                         if installed { OK } else { FAINT },
                     );
                     ui.label(
-                        RichText::new(if installed { "등록됨" } else { "미등록" })
+                        RichText::new(if installed { t!("등록됨") } else { t!("미등록") })
                             .size(9.0)
                             .color(if installed { OK } else { FAINT }),
                     );
@@ -2686,7 +2688,7 @@ impl App {
     fn parse_manual(&mut self) -> Action {
         let raw = self.manual_addr.trim().to_string();
         if raw.is_empty() {
-            self.manual_msg = Some("IP를 입력하세요".into());
+            self.manual_msg = Some(t!("IP를 입력하세요").into());
             return Action::Noop;
         }
         let port = self.cfg.read().unwrap_or_else(|e| e.into_inner()).port;
@@ -2696,7 +2698,7 @@ impl App {
             match format!("{raw}:{port}").parse() {
                 Ok(a) => a,
                 Err(_) => {
-                    self.manual_msg = Some("주소 형식이 올바르지 않습니다".into());
+                    self.manual_msg = Some(t!("주소 형식이 올바르지 않습니다").into());
                     return Action::Noop;
                 }
             }
@@ -2735,9 +2737,9 @@ impl App {
             .sum();
         let queue_len = self.send_queue.len();
         let active_hint = if queue_len > 0 {
-            format!("현재 전송 · 대기 {queue_len}")
+            tfn!("현재 전송 · 대기 {queue_len}", queue_len = queue_len)
         } else {
-            "현재 전송".to_string()
+            t!("현재 전송").to_string()
         };
         let download_name = download_dir
             .file_name()
@@ -2786,9 +2788,9 @@ impl App {
                                 ui.add_space(2.0);
                                 ui.label(
                                     RichText::new(if hovered {
-                                        "놓으면 바로 전송됩니다"
+                                        t!("놓으면 바로 전송됩니다")
                                     } else {
-                                        "파일을 끌어다 놓으세요"
+                                        t!("파일을 끌어다 놓으세요")
                                     })
                                     .size(21.0)
                                     .strong()
@@ -2810,10 +2812,7 @@ impl App {
                                                 ui.horizontal(|ui| {
                                                     avatar(ui, &p.id, &p.name, 17.0, true);
                                                     ui.label(
-                                                        RichText::new(format!(
-                                                            "받는 PC · {}",
-                                                            p.name
-                                                        ))
+                                                        RichText::new(tf!("받는 PC · {}", p.name))
                                                         .size(11.0)
                                                         .color(ACCENT),
                                                     );
@@ -2822,17 +2821,14 @@ impl App {
                                     }
                                     Some(p) if !p.addrs.is_empty() => {
                                         ui.label(
-                                            RichText::new(format!(
-                                                "{} · 파일을 놓으면 PIN을 한 번 입력하고 연결합니다",
-                                                p.name
-                                            ))
+                                            RichText::new(tf!("{} · 파일을 놓으면 PIN을 한 번 입력하고 연결합니다", p.name))
                                             .size(11.0)
                                             .color(WARN),
                                         );
                                     }
                                     _ => {
                                         ui.label(
-                                            RichText::new("왼쪽에서 받는 PC를 먼저 선택하세요")
+                                            RichText::new(t!("왼쪽에서 받는 PC를 먼저 선택하세요"))
                                                 .size(11.5)
                                                 .color(WARN),
                                         );
@@ -2843,7 +2839,7 @@ impl App {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("파일 선택")
+                                                RichText::new(t!("파일 선택"))
                                                     .size(12.0)
                                                     .strong()
                                                     .color(Color32::WHITE),
@@ -2859,7 +2855,7 @@ impl App {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("폴더 선택").size(12.0).color(TEXT),
+                                                RichText::new(t!("폴더 선택")).size(12.0).color(TEXT),
                                             )
                                             .fill(with_alpha(CARD_HI, 235))
                                             .stroke(Stroke::new(1.0, with_alpha(LINE, 200)))
@@ -2876,20 +2872,16 @@ impl App {
                                     ui.horizontal(|ui| {
                                         ui.add(egui::Spinner::new().size(14.0).color(ACCENT));
                                         ui.label(
-                                            RichText::new(format!(
-                                                "준비 중 · {} · {}개 항목",
-                                                p.peer_name,
-                                                p.paths.len()
-                                            ))
+                                            RichText::new(tf!("준비 중 · {} · {}개 항목", p.peer_name, p.paths.len()))
                                             .size(10.5)
                                             .color(ACCENT),
                                         );
                                     });
                                 } else {
                                     ui.horizontal(|ui| {
-                                        pill(ui, "Noise 암호화", OK);
-                                        pill(ui, format!("{parallel}개 병렬 연결"), ACCENT);
-                                        pill(ui, "실시간 스트리밍", ACCENT_2);
+                                        pill(ui, t!("Noise 암호화"), OK);
+                                        pill(ui, tfn!("{parallel}개 병렬 연결", parallel = parallel), ACCENT);
+                                        pill(ui, t!("실시간 스트리밍"), ACCENT_2);
                                     });
                                 }
                             });
@@ -2901,19 +2893,19 @@ impl App {
                 ui.columns(3, |cols| {
                     stat_card(
                         &mut cols[0],
-                        "진행 중",
+                        t!("진행 중"),
                         &active.to_string(),
                         &active_hint,
                         ACCENT,
                     );
                     stat_card(
                         &mut cols[1],
-                        "현재 속도",
+                        t!("현재 속도"),
                         &util::fmt_speed(total_speed),
-                        "송수신 합계",
+                        t!("송수신 합계"),
                         CYAN,
                     );
-                    stat_card(&mut cols[2], "완료", &done.to_string(), "이번 세션", OK);
+                    stat_card(&mut cols[2], t!("완료"), &done.to_string(), t!("이번 세션"), OK);
                 });
                 if !self.send_queue.is_empty() {
                     ui.add_space(12.0);
@@ -2928,14 +2920,14 @@ impl App {
                                     ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
                                 ui.painter().circle_filled(dot.center(), 3.0, WARN);
                                 ui.label(
-                                    RichText::new("전송 대기열").size(11.0).strong().color(WARN),
+                                    RichText::new(t!("전송 대기열")).size(11.0).strong().color(WARN),
                                 );
-                                pill(ui, format!("{}건", self.send_queue.len()), WARN);
+                                pill(ui, tf!("{}건", self.send_queue.len()), WARN);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("모두 비우기").size(9.0).color(DIM),
+                                                RichText::new(t!("모두 비우기")).size(9.0).color(DIM),
                                             )
                                             .fill(Color32::TRANSPARENT)
                                             .stroke(Stroke::new(1.0, with_alpha(LINE, 130)))
@@ -2968,10 +2960,7 @@ impl App {
                                                         .color(TEXT),
                                                 );
                                                 ui.label(
-                                                    RichText::new(format!(
-                                                        "{}개 항목",
-                                                        job.paths.len()
-                                                    ))
+                                                    RichText::new(tf!("{}개 항목", job.paths.len()))
                                                     .size(8.5)
                                                     .color(FAINT),
                                                 );
@@ -2982,7 +2971,7 @@ impl App {
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
-                                                                RichText::new("취소")
+                                                                RichText::new(t!("취소"))
                                                                     .size(8.5)
                                                                     .color(DIM),
                                                             )
@@ -3017,14 +3006,14 @@ impl App {
 
                 // ---------------- Transfer list ----------------
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("전송").size(15.0).strong().color(TEXT));
+                    ui.label(RichText::new(t!("전송")).size(15.0).strong().color(TEXT));
                     if !self.send_queue.is_empty() {
-                        pill(ui, format!("대기 {}", self.send_queue.len()), WARN);
+                        pill(ui, tf!("대기 {}", self.send_queue.len()), WARN);
                     }
                     if active > 0 {
                         ui.add(egui::Spinner::new().size(13.0).color(ACCENT));
                         ui.label(
-                            RichText::new(format!("{active}개 진행 중"))
+                            RichText::new(tfn!("{active}개 진행 중", active = active))
                                 .size(10.0)
                                 .color(ACCENT),
                         );
@@ -3033,7 +3022,7 @@ impl App {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("받기 폴더 열기").size(10.0).color(DIM),
+                                    RichText::new(t!("받기 폴더 열기")).size(10.0).color(DIM),
                                 )
                                 .fill(with_alpha(CARD, 180))
                                 .stroke(Stroke::new(1.0, with_alpha(LINE, 150)))
@@ -3058,21 +3047,21 @@ impl App {
                             ui.vertical_centered(|ui| {
                                 drop_icon(ui, 50.0, with_alpha(ACCENT, 170), false);
                                 ui.label(
-                                    RichText::new("아직 전송 기록이 없습니다")
+                                    RichText::new(t!("아직 전송 기록이 없습니다"))
                                         .size(13.5)
                                         .color(TEXT),
                                 );
                                 ui.label(
                                     RichText::new(
-                                        "파일을 끌어다 놓거나 탐색기에서 '보내기'를 사용하세요",
+                                        t!("파일을 끌어다 놓거나 탐색기에서 '보내기'를 사용하세요"),
                                     )
                                     .size(10.0)
                                     .color(DIM),
                                 );
                                 ui.add_space(2.0);
                                 ui.horizontal(|ui| {
-                                    pill(ui, "드래그 앤 드롭", ACCENT);
-                                    pill(ui, "탐색기 보내기", ACCENT_2);
+                                    pill(ui, t!("드래그 앤 드롭"), ACCENT);
+                                    pill(ui, t!("탐색기 보내기"), ACCENT_2);
                                 });
                             });
                         });
@@ -3091,7 +3080,7 @@ impl App {
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.collapsing(
-                            RichText::new(format!("최근 로그  ·  {}", self.logs.len()))
+                            RichText::new(tf!("최근 로그  ·  {}", self.logs.len()))
                                 .size(10.5)
                                 .color(DIM),
                             |ui| {
@@ -3156,8 +3145,8 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let dir_text = match t.direction {
-                        Direction::Send => "보냄",
-                        Direction::Receive => "받음",
+                        Direction::Send => t!("보냄"),
+                        Direction::Receive => t!("받음"),
                     };
                     egui::Frame::NONE
                         .fill(with_alpha(color, 18))
@@ -3173,7 +3162,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&t.peer_name).size(13.0).strong().color(TEXT));
                             if t.done {
-                                pill(ui, if t.ok { "완료" } else { "실패" }, color);
+                                pill(ui, if t.ok { t!("완료") } else { t!("실패") }, color);
                             }
                         });
                         if !t.sample.is_empty() {
@@ -3192,7 +3181,7 @@ impl App {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("폴더 열기").size(9.5).color(DIM),
+                                                RichText::new(t!("폴더 열기")).size(9.5).color(DIM),
                                             )
                                             .fill(with_alpha(CARD, 180))
                                             .stroke(Stroke::new(1.0, with_alpha(LINE, 150)))
@@ -3207,10 +3196,12 @@ impl App {
                         } else if !t.canceling
                             && ui
                                 .add(
-                                    egui::Button::new(RichText::new("취소").size(9.5).color(DIM))
-                                        .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::new(1.0, with_alpha(LINE, 150)))
-                                        .corner_radius(7),
+                                    egui::Button::new(
+                                        RichText::new(t!("취소")).size(9.5).color(DIM),
+                                    )
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::new(1.0, with_alpha(LINE, 150)))
+                                    .corner_radius(7),
                                 )
                                 .clicked()
                         {
@@ -3222,7 +3213,7 @@ impl App {
                 if skipped {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("✓ 이미 최신 상태라 건너뛰었습니다")
+                            RichText::new(t!("✓ 이미 최신 상태라 건너뛰었습니다"))
                                 .size(10.5)
                                 .color(OK),
                         );
@@ -3295,10 +3286,10 @@ impl App {
                             );
                         } else if t.bytes_done == 0 {
                             ui.add(egui::Spinner::new().size(12.0).color(ACCENT));
-                            ui.label(RichText::new("연결 중…").size(10.0).color(ACCENT));
+                            ui.label(RichText::new(t!("연결 중…")).size(10.0).color(ACCENT));
                         } else {
                             ui.label(
-                                RichText::new(format!("속도 {}", util::fmt_speed(t.speed)))
+                                RichText::new(tf!("속도 {}", util::fmt_speed(t.speed)))
                                     .size(10.0)
                                     .color(ACCENT),
                             );
@@ -3308,20 +3299,17 @@ impl App {
                                 f64::NAN
                             };
                             ui.label(
-                                RichText::new(format!("· 남은 시간 {}", util::fmt_eta(remain)))
+                                RichText::new(tf!("· 남은 시간 {}", util::fmt_eta(remain)))
                                     .size(9.5)
                                     .color(DIM),
                             );
                             ui.label(
-                                RichText::new(format!(
-                                    "· {} / {} 파일",
-                                    t.files_done, t.total_files
-                                ))
-                                .size(9.5)
-                                .color(FAINT),
+                                RichText::new(tf!("· {} / {} 파일", t.files_done, t.total_files))
+                                    .size(9.5)
+                                    .color(FAINT),
                             );
                             if t.canceling {
-                                ui.label(RichText::new("· 취소 중…").size(9.5).color(WARN));
+                                ui.label(RichText::new(t!("· 취소 중…")).size(9.5).color(WARN));
                             }
                         }
                     });
@@ -3334,13 +3322,13 @@ impl App {
         if let Some(paths) = self.path_chooser.clone() {
             let mut chosen: Option<String> = None;
             let mut cancel = false;
-            egui::Window::new("어느 PC로 보낼까요?")
+            egui::Window::new(t!("어느 PC로 보낼까요?"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.label(
-                        RichText::new(format!("{}개 항목을 전송합니다", paths.len()))
+                        RichText::new(tf!("{}개 항목을 전송합니다", paths.len()))
                             .size(12.5)
                             .color(DIM),
                     );
@@ -3356,9 +3344,9 @@ impl App {
                         .collect();
                     if peers.is_empty() {
                         ui.label(
-                            RichText::new(
-                                "온라인 PC가 없습니다. 왼쪽에서 'IP로 연결'을 사용하세요.",
-                            )
+                            RichText::new(t!(
+                                "온라인 PC가 없습니다. 왼쪽에서 'IP로 연결'을 사용하세요."
+                            ))
                             .color(WARN),
                         );
                     }
@@ -3367,7 +3355,7 @@ impl App {
                         let label = if connected {
                             format!("{}  ({})", p.info.name, p.info.arch)
                         } else {
-                            format!("{}  ({}) · PIN 필요", p.info.name, p.info.arch)
+                            tf!("{}  ({}) · PIN 필요", p.info.name, p.info.arch)
                         };
                         if ui
                             .add(
@@ -3380,7 +3368,7 @@ impl App {
                         }
                     }
                     ui.add_space(6.0);
-                    if ui.button("취소").clicked() {
+                    if ui.button(t!("취소")).clicked() {
                         cancel = true;
                     }
                 });
@@ -3398,22 +3386,19 @@ impl App {
             let mut submit = false;
             let mut cancel = false;
             let busy = self.connecting_peer(&dialog.peer_id);
-            egui::Window::new("페어링 PIN")
+            egui::Window::new(t!("페어링 PIN"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.label(
-                        RichText::new(format!(
-                            "{}의 화면에 표시된 6자리 PIN을 입력하세요.",
-                            dialog.peer_name
-                        ))
+                        RichText::new(tf!("{}의 화면에 표시된 6자리 PIN을 입력하세요.", dialog.peer_name))
                         .size(12.5)
                         .color(DIM),
                     );
                     ui.label(
                         RichText::new(
-                            "PIN은 연결할 때마다 필요합니다. 한 번 연결하면 앱을 켜 둔 동안 유지됩니다.",
+                            t!("PIN은 연결할 때마다 필요합니다. 한 번 연결하면 앱을 켜 둔 동안 유지됩니다."),
                         )
                         .size(9.5)
                         .color(FAINT),
@@ -3438,19 +3423,19 @@ impl App {
                     if busy {
                         ui.horizontal(|ui| {
                             ui.add(egui::Spinner::new().size(13.0).color(ACCENT));
-                            ui.label(RichText::new("연결하는 중…").size(10.5).color(ACCENT));
+                            ui.label(RichText::new(t!("연결하는 중…")).size(10.5).color(ACCENT));
                         });
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         let can_submit = !busy && dialog.pin.len() >= 4;
                         if ui
-                            .add_enabled(can_submit, egui::Button::new("연결"))
+                            .add_enabled(can_submit, egui::Button::new(t!("연결")))
                             .clicked()
                         {
                             submit = true;
                         }
-                        if ui.button("취소").clicked() {
+                        if ui.button(t!("취소")).clicked() {
                             cancel = true;
                         }
                     });
@@ -3473,7 +3458,7 @@ impl App {
                 } else {
                     // Keep the in-flight attempt so it can clean up; just drop queued files.
                     self.after_connect_paths = None;
-                    self.push_log("info", "연결을 취소했습니다");
+                    self.push_log("info", t!("연결을 취소했습니다"));
                 }
             } else {
                 self.pin_dialog = Some(dialog);
@@ -3492,7 +3477,7 @@ impl App {
                 .unwrap_or_else(|e| e.into_inner())
                 .paired
                 .clone();
-            egui::Window::new("설정")
+            egui::Window::new(t!("설정"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(true)
@@ -3502,14 +3487,14 @@ impl App {
                         .num_columns(2)
                         .spacing([12.0, 8.0])
                         .show(ui, |ui| {
-                            ui.label("이 PC 이름");
+                            ui.label(t!("이 PC 이름"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.draft.device_name)
                                     .desired_width(300.0),
                             );
                             ui.end_row();
 
-                            ui.label("받기 폴더");
+                            ui.label(t!("받기 폴더"));
                             ui.horizontal(|ui| {
                                 let mut dir = self.draft.download_dir.display().to_string();
                                 if ui
@@ -3518,7 +3503,7 @@ impl App {
                                 {
                                     self.draft.download_dir = PathBuf::from(dir);
                                 }
-                                if ui.button("찾아보기").clicked() {
+                                if ui.button(t!("찾아보기")).clicked() {
                                     if let Some(p) = rfd::FileDialog::new()
                                         .set_directory(&self.draft.download_dir)
                                         .pick_folder()
@@ -3529,7 +3514,15 @@ impl App {
                             });
                             ui.end_row();
 
-                            ui.label("수신 포트");
+                            ui.label(t!("언어"));
+                            ui.horizontal(|ui| {
+                                for lang in Language::all() {
+                                    ui.radio_value(&mut self.draft.language, lang, lang.label());
+                                }
+                            });
+                            ui.end_row();
+
+                            ui.label(t!("수신 포트"));
                             ui.add(
                                 egui::DragValue::new(&mut self.draft.port)
                                     .range(1024..=65535)
@@ -3537,7 +3530,7 @@ impl App {
                             );
                             ui.end_row();
 
-                            ui.label("동시 연결 수");
+                            ui.label(t!("동시 연결 수"));
                             ui.add(
                                 egui::DragValue::new(&mut self.draft.parallel_conns)
                                     .range(1..=32)
@@ -3545,7 +3538,7 @@ impl App {
                             );
                             ui.end_row();
 
-                            ui.label("작업 범위 (MiB)");
+                            ui.label(t!("작업 범위 (MiB)"));
                             ui.add(
                                 egui::DragValue::new(&mut self.draft.range_mb)
                                     .range(1..=64)
@@ -3553,7 +3546,7 @@ impl App {
                             );
                             ui.end_row();
 
-                            ui.label("이름 충돌");
+                            ui.label(t!("이름 충돌"));
                             egui::ComboBox::from_id_salt("collision")
                                 .selected_text(self.draft.collision.label())
                                 .show_ui(ui, |ui| {
@@ -3578,34 +3571,34 @@ impl App {
                     ui.add_space(6.0);
                     ui.checkbox(
                         &mut self.draft.skip_identical,
-                        "크기와 수정 시간이 같으면 건너뛰기 (재전송 빠름)",
+                        t!("크기와 수정 시간이 같으면 건너뛰기 (재전송 빠름)"),
                     );
-                    ui.checkbox(&mut self.draft.allow_pairing, "새 기기 페어링 허용");
-                    ui.checkbox(&mut self.draft.discovery_mdns, "mDNS로 기기 검색");
+                    ui.checkbox(&mut self.draft.allow_pairing, t!("새 기기 페어링 허용"));
+                    ui.checkbox(&mut self.draft.discovery_mdns, t!("mDNS로 기기 검색"));
                     ui.checkbox(
                         &mut self.draft.discovery_udp,
-                        "UDP 브로드캐스트로 기기 검색",
+                        t!("UDP 브로드캐스트로 기기 검색"),
                     );
 
                     ui.add_space(6.0);
                     ui.separator();
                     ui.label(
-                        RichText::new("실험 기능")
+                        RichText::new(t!("실험 기능"))
                             .size(12.0)
                             .strong()
                             .color(WARN),
                     );
                     ui.checkbox(
                         &mut self.draft.allow_plaintext,
-                        "다른 PC의 평문 데이터 요청 허용 (수신)",
+                        t!("다른 PC의 평문 데이터 요청 허용 (수신)"),
                     );
                     ui.checkbox(
                         &mut self.draft.transport_plain,
-                        "파일 데이터를 평문으로 전송 (발신)",
+                        t!("파일 데이터를 평문으로 전송 (발신)"),
                     );
                     ui.label(
                         RichText::new(
-                            "평문 모드는 인증만 유지하고 파일 내용은 암호화하지 않습니다. 신뢰된 사설 LAN에서만 사용하세요.",
+                            t!("평문 모드는 인증만 유지하고 파일 내용은 암호화하지 않습니다. 신뢰된 사설 LAN에서만 사용하세요."),
                         )
                         .size(9.0)
                         .color(FAINT),
@@ -3614,13 +3607,13 @@ impl App {
                     ui.add_space(8.0);
                     ui.separator();
                     ui.label(
-                        RichText::new("페어링된 기기")
+                        RichText::new(t!("페어링된 기기"))
                             .size(13.0)
                             .strong()
                             .color(TEXT),
                     );
                     if paired_list.is_empty() {
-                        ui.label(RichText::new("없음").size(11.5).color(DIM));
+                        ui.label(RichText::new(t!("없음")).size(11.5).color(DIM));
                     }
                     for p in &paired_list {
                         ui.horizontal(|ui| {
@@ -3634,13 +3627,13 @@ impl App {
                                     RichText::new(util::fingerprint(&pk)).size(10.5).color(DIM),
                                 );
                             }
-                            if ui.small_button("삭제").clicked() {
+                            if ui.small_button(t!("삭제")).clicked() {
                                 remove_pk = Some(p.public_key.clone());
                             }
                         });
                     }
                     ui.label(
-                        RichText::new("삭제한 기기는 다음 연결 시 PIN을 다시 입력해야 합니다.")
+                        RichText::new(t!("삭제한 기기는 다음 연결 시 PIN을 다시 입력해야 합니다."))
                             .size(10.5)
                             .color(DIM),
                     );
@@ -3648,28 +3641,28 @@ impl App {
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(
-                            "포트/이름/검색 설정은 적용 후 수신 서버를 재시작해야 반영됩니다.",
+                            t!("포트/이름/검색 설정은 적용 후 수신 서버를 재시작해야 반영됩니다."),
                         )
                         .size(11.0)
                         .color(DIM),
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.button("적용").clicked() {
+                        if ui.button(t!("적용")).clicked() {
                             apply = true;
                         }
-                        if ui.button("서버 재시작").clicked() {
+                        if ui.button(t!("서버 재시작")).clicked() {
                             apply = true;
                             restart = true;
                         }
-                        if ui.button("방화벽 규칙 추가").clicked() {
+                        if ui.button(t!("방화벽 규칙 추가")).clicked() {
                             match add_firewall_rule() {
                                 Ok(()) => {
                                     self.settings_msg =
-                                        Some("방화벽 규칙 추가 창을 열었습니다".into())
+                                        Some(t!("방화벽 규칙 추가 창을 열었습니다").into())
                                 }
                                 Err(e) => {
-                                    self.settings_msg = Some(format!("방화벽 설정 실패: {e}"))
+                                    self.settings_msg = Some(tfn!("방화벽 설정 실패: {e}", e = e))
                                 }
                             }
                         }
@@ -3679,7 +3672,7 @@ impl App {
                     }
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(format!("설정 파일: {}", self.cfg_path.display()))
+                        RichText::new(tf!("설정 파일: {}", self.cfg_path.display()))
                             .size(10.5)
                             .color(DIM),
                     );
@@ -3692,7 +3685,7 @@ impl App {
                 c.remove_paired(&pk);
                 let _ = c.save(&self.cfg_path);
                 self.draft.paired = c.paired.clone();
-                self.settings_msg = Some("페어링된 기기를 삭제했습니다".into());
+                self.settings_msg = Some(t!("페어링된 기기를 삭제했습니다").into());
             }
             if apply {
                 self.draft.normalize();
@@ -3717,7 +3710,8 @@ impl App {
                     self.draft.discovery_udp,
                 );
                 let _ = std::fs::create_dir_all(&self.draft.download_dir);
-                self.settings_msg = Some("설정을 저장했습니다".into());
+                i18n::set_language(self.draft.language);
+                self.settings_msg = Some(t!("설정을 저장했습니다").into());
                 if restart || old != new {
                     self.apply_action(Action::Restart);
                 }
@@ -3937,5 +3931,5 @@ fn add_firewall_rule() -> Result<(), String> {
 
 #[cfg(not(windows))]
 fn add_firewall_rule() -> Result<(), String> {
-    Err("방화벽 설정은 Windows에서만 지원합니다".into())
+    Err(t!("방화벽 설정은 Windows에서만 지원합니다").into())
 }
